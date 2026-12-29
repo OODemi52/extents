@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.5.0](https://github.com/OODemi52/extents/compare/Extents-v0.4.4...Extents-v0.5.0) (2026-12-29)
+
+
+### New Features
+
+* **agent:** share the expanded edit schema across the retained renderer, runner and MCP ([37429b6](https://github.com/OODemi52/extents/commit/37429b63b52bd09baf48068a451a13e451193322))
+* **imaging:** integrate the reviewed color pipeline and interactive adjustments ([b68fbf7](https://github.com/OODemi52/extents/commit/b68fbf73fdebb7629f9a9d3a2b779ab98ba293de))
+* **renderer:** bring over the reviewed offscreen and persistence foundation ([fe6106f](https://github.com/OODemi52/extents/commit/fe6106fbe1238e46ebf6b375de4b7e4111f9f6f7))
+* **render:** ship the reviewed photographic math as process 1 across all editors (EXT-26) ([8637ede](https://github.com/OODemi52/extents/commit/8637ede1626d995135ace03449335178f24bcdd6))
+* **ui:** place Frost beneath the editor and keep filmstrip and canvas aligned (EXT-16) ([a87bcf8](https://github.com/OODemi52/extents/commit/a87bcf857f3b22605bae4f23021a723f6fd5128d))
+* **ui:** reconcile the unified React workspace with the 0.4.4 release ([318e9d5](https://github.com/OODemi52/extents/commit/318e9d5a981313208fbfeabb419ef4b2d4b2eed6))
+
+
+### Bug Fixes
+
+* **a11y:** keep virtual photo list positions available during free scrolling (EXT-22) ([0180a38](https://github.com/OODemi52/extents/commit/0180a38f0d9f781c450d1b95b5b517783bd2e08c))
+* **agent:** describe full white balance replacement in MCP discovery (EXT-59) ([6c2ceb1](https://github.com/OODemi52/extents/commit/6c2ceb1d771c36d4dde923a42056e3109e04c867))
+* **agent:** honor cancellation before dispatch and preserve confirmed save receipts (EXT-59) ([e57420a](https://github.com/OODemi52/extents/commit/e57420ac19cb29d0579703fdb276235d3ec4fd3c))
+* **agent:** require explicit saves and report confirmed writes after cancellation (EXT-59) ([63891bd](https://github.com/OODemi52/extents/commit/63891bd84dedb78ec66be5a1152453199fbc7559))
+* **desktop:** isolate alternate builds from the main annotation database (EXT-26) ([47ba949](https://github.com/OODemi52/extents/commit/47ba9492c85917b63c803bd8e84dde88d690b66a))
+* **editor:** gate edits on the loaded photo and recover interrupted saves ([e449ffb](https://github.com/OODemi52/extents/commit/e449ffb9505b594ccadbe030dd4f58302310551a))
+* **editor:** let Tauri finish a guarded main-window close (EXT-59) ([5341c86](https://github.com/OODemi52/extents/commit/5341c86b97a20169d6d6d7bbb152c3c3b2d26859))
+* **editor:** reload a replacement photo and join pending saves on rescan (EXT-59) ([ba66d5d](https://github.com/OODemi52/extents/commit/ba66d5d0c7ee36717849c9d5aa1cfd3ea0bc0530))
+* **editor:** validate interrupted drafts and offer matching legacy exposure (EXT-59) ([9cc503f](https://github.com/OODemi52/extents/commit/9cc503ff2cef0eff91e4e5bf505bcfd76ead4043))
+* **filmstrip:** follow the visible range when preparing nearby thumbnails (EXT-19) ([c1eb889](https://github.com/OODemi52/extents/commit/c1eb8898a643bcf5e232a40876b89317499da870))
+* **gallery:** keep selected tiles in view through grid and strip resizes (EXT-18) ([0649e0a](https://github.com/OODemi52/extents/commit/0649e0ac2c28773fbae81b7a374a34797a8de63c))
+* **grid:** carry interrupted animations through row and scroll changes (EXT-18) ([6c46034](https://github.com/OODemi52/extents/commit/6c46034d8295cb4a5e83c9db0cd37d305e71f18e))
+* **library:** keep keyboard and filtered selection with the intended photo (EXT-20, EXT-21) ([4edfe70](https://github.com/OODemi52/extents/commit/4edfe70efaaa14f64d7b2478ee9651eee946d069))
+* **packaging:** give Tauri one discoverable CLI target (EXT-26) ([70c3f86](https://github.com/OODemi52/extents/commit/70c3f86d48bdb7541ebd087833555299762a0732))
+* **render:** bind previews, scopes and white balance to the selected full photo (EXT-15) ([37aabd1](https://github.com/OODemi52/extents/commit/37aabd19c3c64c9b12c20dd53fb6eb4408f04785))
+* **render:** read large GPU images in bounded row groups (EXT-26) ([4dfba49](https://github.com/OODemi52/extents/commit/4dfba49d8165ee6aac558d9d8564648a4224aedd))
+* **storage:** bind each saved edit to its photo and starting revision ([db8ab74](https://github.com/OODemi52/extents/commit/db8ab74c8fd500bc8d8954f50359f2a73e6e46e4))
+* **storage:** release photo locks on exit and recheck revisions before save (EXT-59) ([6b15d2c](https://github.com/OODemi52/extents/commit/6b15d2c1de401ad3d694892fd6138311f4931223))
+* **thumbnails:** bound prefetch and wake every waiter when a job ends (EXT-19) ([7f52da3](https://github.com/OODemi52/extents/commit/7f52da31011290d9ae407a35b20110ec967a9846))
+* **ui:** keep the editor offline at startup and bound Tailwind to UI sources ([33b45ce](https://github.com/OODemi52/extents/commit/33b45ce046b6ded26f9bc19c07874a08bc148b5e))
+* **viewport:** resume the current photo with its latest framing (EXT-15, EXT-17) ([d621607](https://github.com/OODemi52/extents/commit/d6216074bd70667b5767790ce2e430b387c9a1c1))
+
+
+### Performance Improvements
+
+* **preview:** validate camera JPEGs before falling back to full RAW development (EXT-37) ([e762fbc](https://github.com/OODemi52/extents/commit/e762fbccd5f2a91a914890176a36e040074baf4f))
+* **raw:** move sensor samples and use one-channel uploads and two-channel Bayer buffers (EXT-26) ([8377b12](https://github.com/OODemi52/extents/commit/8377b12bffbac4f20456bcc10618f523c1c7a04f))
+* **worker:** reuse the decoded source revision and recheck the edit document (EXT-26) ([f2a408b](https://github.com/OODemi52/extents/commit/f2a408b2af55a75bac2c86a07db5269ba22767ad))
+
+
+### Documentation
+
+* **integration:** capture the filmstrip regression and replay (EXT-25) ([99584ff](https://github.com/OODemi52/extents/commit/99584ff24773164a6bb2baeb946c3ea72f3fbc38))
+* **integration:** record the editor behavior, validation and remaining review (EXT-25) ([ff3097b](https://github.com/OODemi52/extents/commit/ff3097b9b9648819f8d5c7723c53cfe3861481f1))
+* **integration:** record the standalone frontend build check (EXT-25) ([18f483e](https://github.com/OODemi52/extents/commit/18f483e78d3670fe25bfb047281eba9f82f3b504))
+
 ## [0.4.4](https://github.com/OODemi52/extents/compare/Extents-v0.4.3...Extents-v0.4.4) (2026-07-13)
 
 
