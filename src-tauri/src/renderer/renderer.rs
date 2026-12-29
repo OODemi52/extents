@@ -153,6 +153,10 @@ impl Renderer {
         self.render();
     }
 
+    pub(super) fn texture_limit(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
     /// Sets the current input as the live display image.
     pub(super) fn set_input(
         &mut self,
@@ -166,7 +170,6 @@ impl Renderer {
         } = decoded;
         let image = input.image();
         let dimensions = image.dimensions();
-        image.check_texture_limit(self.gpu.device.limits().max_texture_dimension_2d)?;
         // A delayed thumbnail cannot replace an already visible larger preview.
         if full_path.is_none()
             && self.has_image

@@ -20,10 +20,16 @@ pub(super) struct DecodedInput {
 
 /// The full image and its optional saved recipe are decoded off the UI thread.
 /// A temporary JPEG has no sidecar of its own.
-pub(super) async fn decode_input(path: String, full: bool) -> Result<DecodedInput, String> {
+pub(super) async fn decode_input(
+    path: String,
+    full: bool,
+    texture_limit: u32,
+) -> Result<DecodedInput, String> {
     async_runtime::spawn_blocking(move || {
         let start = Instant::now();
         let input = build_input_from_path(&path).map_err(|error| format!("{error:#}"))?;
+        // Reject unsupported inputs before preparing any cold GPU pipelines.
+        input.image().check_texture_limit(texture_limit)?;
         let build_ms = start.elapsed().as_secs_f64() * 1000.0;
         let saved = if full {
             load_sidecar(&path)

@@ -123,8 +123,10 @@ impl RendererManager {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        Self::lock(&handle)?.pending_renderer(&path, request_id)?;
-        let mut decoded = decode_input(path.clone(), true).await;
+        let texture_limit = Self::lock(&handle)?
+            .pending_renderer(&path, request_id)?
+            .texture_limit();
+        let mut decoded = decode_input(path.clone(), true, texture_limit).await;
         if let Ok(image) = &decoded {
             let prepare = Self::lock(&handle)?
                 .pending_renderer(&path, request_id)?
@@ -156,8 +158,10 @@ impl RendererManager {
         path: String,
         request_id: u64,
     ) -> Result<(), String> {
-        Self::lock(&handle)?.pending_renderer(&source_path, request_id)?;
-        let decoded = decode_input(path, false).await?;
+        let texture_limit = Self::lock(&handle)?
+            .pending_renderer(&source_path, request_id)?
+            .texture_limit();
+        let decoded = decode_input(path, false, texture_limit).await?;
         let mut manager = Self::lock(&handle)?;
         manager
             .pending_renderer(&source_path, request_id)?

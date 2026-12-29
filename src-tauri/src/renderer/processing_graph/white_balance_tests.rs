@@ -6,13 +6,17 @@ use crate::renderer::input::{InputImage, OutputTransformSettings, SourceMetadata
 use crate::renderer::white_balance::CameraColor;
 
 fn gray_wedge(raw: bool) -> Input {
+    scaled_wedge(raw, 1.0)
+}
+
+fn scaled_wedge(raw: bool, intensity: f32) -> Input {
     let (width, height) = (96, 32);
     let cfa = [0, 1, 1, 2];
     let gains = [1.0, 0.62, 0.76];
     let mut pixels = Vec::new();
     for y in 0..height {
         for x in 0..width {
-            let light = 0.03 + 1.3 * x as f32 / 95.0;
+            let light = (0.03 + 1.3 * x as f32 / 95.0) * intensity;
             let channel = cfa[(2 * (y % 2) + x % 2) as usize] as usize;
             if raw {
                 pixels.push((light / gains[channel]).min(1.0));
@@ -67,12 +71,20 @@ fn preparing_raw_does_not_replace_the_preview_or_change_developed_pixels() {
     let mut cold = ImageProcessingGraph::new(device, queue);
     cold.set_input(device, queue, &raw, ProcessVersion::V1);
     let expected = read(&cold);
-    for _ in 0..2 {
+    let darker = scaled_wedge(true, 0.5);
+    cold.set_input(device, queue, &darker, ProcessVersion::V1);
+    let expected_darker = read(&cold);
+    assert_ne!(expected, expected_darker);
+    for (source, pixels) in [
+        (&raw, &expected),
+        (&darker, &expected_darker),
+        (&raw, &expected),
+    ] {
         assert!(graph
-            .cold_development(device, raw.development_source())
+            .cold_development(device, source.development_source())
             .is_none());
-        graph.set_input(device, queue, &raw, ProcessVersion::V1);
-        assert_eq!(read(&graph), expected);
+        graph.set_input(device, queue, source, ProcessVersion::V1);
+        assert_eq!(&read(&graph), pixels);
         graph.set_input(device, queue, &preview, ProcessVersion::V1);
         assert_eq!(read(&graph), raster);
     }
