@@ -506,13 +506,6 @@
 .next-app .editor-control-surface {
   box-shadow: none;
 }
-.next-app [data-focus-visible="true"] {
-  outline: none;
-  box-shadow: none;
-}
-.next-app .editor-focus-ring {
-  outline: none;
-}
 .next-app ::selection {
   background: rgba(255, 255, 255, 0.2);
 }

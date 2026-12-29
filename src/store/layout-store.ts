@@ -11,7 +11,7 @@ export const MAIN_MIN_WIDTH = 300;
 export const FILMSTRIP_GAP = 8;
 export const FILMSTRIP_MIN_ITEM_SIZE = 56;
 export const FILMSTRIP_MAX_ITEM_SIZE = 180;
-export const FILMSTRIP_DEFAULT_HEIGHT = 180;
+export const FILMSTRIP_DEFAULT_HEIGHT = 112;
 export const FILMSTRIP_MIN_HEIGHT = FILMSTRIP_MIN_ITEM_SIZE + FILMSTRIP_GAP * 2;
 export const FILMSTRIP_MAX_HEIGHT = FILMSTRIP_MAX_ITEM_SIZE + FILMSTRIP_GAP * 2;
 
@@ -118,7 +118,8 @@ export const useLayoutStore = create<LayoutState>()(
             panels: updatePanelVisibility(
               state.panels,
               panelId,
-              !state.panels[panelId],
+              !state.panels[panelId] ||
+                (panelId === "editPanel" && state.panels.infoPanel),
             ),
           };
         }),
@@ -167,7 +168,7 @@ export const useLayoutStore = create<LayoutState>()(
     }),
     {
       name: "extents-layout",
-      version: 6,
+      version: 7,
       migrate: (state) => {
         if (!state || typeof state !== "object") return state;
         const persisted = state as Partial<LayoutState>;
@@ -182,7 +183,8 @@ export const useLayoutStore = create<LayoutState>()(
             editPanel: persisted.panels?.editPanel ?? true,
             infoPanel,
           },
-          activeEditTab: persisted.activeEditTab ?? "basic",
+          // The current shell only exposes Basic. Older tabs have no way back.
+          activeEditTab: "basic",
           sidebarWidth: clamp(
             persisted.sidebarWidth ?? SIDEBAR_DEFAULT_WIDTH,
             SIDEBAR_MIN_WIDTH,

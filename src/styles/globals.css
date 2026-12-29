@@ -66,8 +66,6 @@ textarea {
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-  outline-color: transparent !important;
-  outline-width: 0 !important;
 }
 
 [data-slot="input-group"]:focus-within {
@@ -87,8 +85,6 @@ textarea {
 [data-slot="input-group-input"]:focus-visible {
   background: transparent !important;
   box-shadow: none !important;
-  outline-color: transparent !important;
-  outline-width: 0 !important;
 }
 
 .button:active,
@@ -240,9 +236,10 @@ body {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
-:focus-visible {
-  outline-color: transparent !important;
-  outline-width: 0 !important;
+:focus-visible,
+[data-focus-visible="true"] {
+  outline: 2px solid var(--focus-border) !important;
+  outline-offset: -2px;
 }
 
 * {

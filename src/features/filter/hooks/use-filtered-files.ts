@@ -1,6 +1,6 @@
 import type { FileCollectionChange } from "@/store/image-store";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { useFilterStore } from "../stores/filter-store";
 
@@ -9,7 +9,7 @@ import { useRatingStore } from "@/features/annotate/rating/store/use-rating-stor
 import { useImageStore } from "@/store/image-store";
 import { FlagValue, RatingValue } from "@/types/file-annotations";
 import { FileMetadata } from "@/types/image";
-import { useImageLoader } from "@/hooks/use-image-loader";
+import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 
 type FilterSnapshot = Pick<
   ReturnType<typeof useFilterStore.getState>,
@@ -22,7 +22,6 @@ type AnnotatedImage = FileMetadata & {
   flag: FlagValue;
   addedAt?: number;
   modifiedAt?: number;
-  edited?: boolean;
 };
 
 type FilteredImagesInput = {
@@ -163,7 +162,8 @@ function buildFilteredImages(
     ) {
       continue;
     }
-    if (filters.edited !== null && filters.edited) continue;
+    if (filters.edited !== null && Boolean(file.edited) !== filters.edited)
+      continue;
 
     rows.push({
       ...file,
@@ -172,7 +172,6 @@ function buildFilteredImages(
       flag,
       addedAt: undefined,
       modifiedAt: undefined,
-      edited: undefined,
     });
   }
 
@@ -456,22 +455,71 @@ export function useFilteredImages(active = true) {
 export function useFilteredSelectionSync() {
   const files = useImageStore((state) => state.files);
   const selectedIndex = useImageStore((state) => state.selectedIndex);
-  const isLoading = useImageStore((state) => state.isLoading);
-  const { handleSelectImageByPath } = useImageLoader();
-  const filtered = useFilteredImages();
+  const selectedPaths = useImageStore((state) => state.selectedPaths);
+  const filtered = useFilteredPaths();
+  const visible = useMemo(
+    () => (filtered.length === files.length ? null : new Set(filtered)),
+    [filtered, files.length],
+  );
+  const hiddenSelection = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (!filtered.length || selectedIndex === null || isLoading) return;
+  // A save can finish after navigation. Use the confirmed document's owner,
+  // never the current selection or an in-progress slider adjustment.
+  useEffect(
+    () =>
+      useActiveSidecarStore.subscribe((state, previous) => {
+        const revision = state.sidecar?.revision;
 
-    const currentPath = files[selectedIndex]?.path ?? null;
+        if (
+          previous.saving &&
+          state.imagePath &&
+          revision?.document &&
+          revision !== previous.sidecar?.revision &&
+          !state.saveError
+        ) {
+          useImageStore.getState().markEdited(state.imagePath);
+        }
+      }),
+    [],
+  );
 
-    if (!currentPath) return;
+  useLayoutEffect(() => {
+    const { selectAll, deselectAll } = useImageStore.getState();
 
-    const hasSelected =
-      currentPath && filtered.some((file) => file.path === currentPath);
+    if (!files.length) {
+      hiddenSelection.current = null;
 
-    if (!hasSelected) {
-      handleSelectImageByPath(filtered[0].path);
+      return;
     }
-  }, [filtered, selectedIndex, files, handleSelectImageByPath, isLoading]);
+
+    if (selectedIndex === null) {
+      // Restore only selections cleared by an empty result, never Escape.
+      const previous = hiddenSelection.current;
+
+      if (previous && filtered.length) {
+        hiddenSelection.current = null;
+        if (files.some((file) => file.path === previous)) {
+          selectAll([filtered.includes(previous) ? previous : filtered[0]]);
+        }
+      }
+
+      return;
+    }
+
+    if (!filtered.length) {
+      hiddenSelection.current = files[selectedIndex].path;
+      deselectAll();
+
+      return;
+    }
+
+    hiddenSelection.current = null;
+    if (!visible) return;
+
+    const retained = [...selectedPaths].filter((path) => visible.has(path));
+
+    if (retained.length !== selectedPaths.size) {
+      selectAll(retained.length ? retained : [filtered[0]]);
+    }
+  }, [filtered, selectedIndex, files, selectedPaths, visible]);
 }

@@ -5,40 +5,9 @@ import { useScrubbing } from "@/features/gallery/hooks/use-scrubbing";
 import { useImageStore } from "@/store/image-store";
 import { useLayoutStore } from "@/store/layout-store";
 
-const TEXT_EDITING_SELECTOR = [
-  "input:not([type])",
-  'input[type="text"]',
-  'input[type="search"]',
-  'input[type="number"]',
-  'input[type="email"]',
-  'input[type="password"]',
-  'input[type="tel"]',
-  'input[type="url"]',
-  "textarea",
-  "select",
-  '[contenteditable="true"]',
-  '[role="textbox"]',
-  '[role="combobox"]',
-  '[role="spinbutton"]',
-].join(",");
+const PHOTO_NAVIGATION = '[data-photo-navigation="true"]';
 
-const OVERLAY_SELECTOR = [
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-].join(",");
-
-const isTextEditing = (target: Element | null) =>
-  Boolean(target?.closest(TEXT_EDITING_SELECTOR));
-
-const isInManagedOverlay = (target: Element | null) => {
-  const overlay = target?.closest(OVERLAY_SELECTOR);
-
-  return Boolean(overlay && !overlay.closest('[data-photo-navigation="true"]'));
-};
-
-const getAdjacentPhotoIndex = (delta: -1 | 1) => {
+const getAdjacentPhotoIndex = (delta: -1 | 1, jump: boolean) => {
   const filteredPaths = getFilteredPaths();
 
   if (filteredPaths.length === 0) return null;
@@ -59,7 +28,9 @@ const getAdjacentPhotoIndex = (delta: -1 | 1) => {
     Math.max(baseIndex + delta, 0),
     filteredPaths.length - 1,
   );
-  const nextPath = filteredPaths[nextFilteredIndex];
+  const nextPath = jump
+    ? filteredPaths[delta > 0 ? filteredPaths.length - 1 : 0]
+    : filteredPaths[nextFilteredIndex];
 
   if (!nextPath || nextPath === currentPath) return null;
 
@@ -72,50 +43,48 @@ export function useApplicationKeyboard() {
   const { startScrubbing } = useScrubbing();
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+    let pointerWorkspace: Element | null = null;
+    const rememberWorkspace = (event: PointerEvent) => {
+      pointerWorkspace =
+        event.target instanceof Element
+          ? event.target.closest(PHOTO_NAVIGATION)
+          : null;
+    };
 
-      const target = event.target instanceof Element ? event.target : null;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey) return;
+
+      const target = event.target;
+      // The listbox and an individual focused photo can both own navigation.
+      // Embedded controls (including range inputs) keep their own arrow keys.
+      const workspace =
+        target instanceof Element &&
+        target.matches(`${PHOTO_NAVIGATION}, [role="option"]`)
+          ? target.closest(PHOTO_NAVIGATION)
+          : null;
 
       if (event.key === "Tab") {
-        if (
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.shiftKey ||
-          isTextEditing(target) ||
-          isInManagedOverlay(target)
-        ) {
-          return;
-        }
+        // Keep the panel shortcut after clicking a photo. Tab from controls
+        // and keyboard navigation through the workspace must still move focus.
+        const shortcut = workspace && workspace === pointerWorkspace;
 
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        useLayoutStore.getState().toggleSidePanels();
-
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
+        pointerWorkspace = null;
+        if (shortcut && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          useLayoutStore.getState().toggleSidePanels();
         }
 
         return;
       }
 
-      if (
-        (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        isTextEditing(target) ||
-        isInManagedOverlay(target)
-      ) {
-        return;
-      }
+      if (!workspace && target !== document.body) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (!workspace && (event.metaKey || event.ctrlKey)) return;
 
       event.preventDefault();
-      event.stopImmediatePropagation();
-
       const nextIndex = getAdjacentPhotoIndex(
         event.key === "ArrowLeft" ? -1 : 1,
+        event.metaKey || event.ctrlKey,
       );
 
       if (nextIndex === null) return;
@@ -124,9 +93,12 @@ export function useApplicationKeyboard() {
       useImageStore.getState().selectSingleByIndex(nextIndex);
     };
 
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    window.addEventListener("pointerdown", rememberWorkspace, true);
+    window.addEventListener("keydown", handleKeyDown);
 
-    return () =>
-      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("pointerdown", rememberWorkspace, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [startScrubbing]);
 }

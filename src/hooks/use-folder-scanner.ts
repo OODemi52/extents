@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import { dirname } from "@tauri-apps/api/path";
 
@@ -78,7 +78,6 @@ type OpenFolder = (
 export function useFolderScanner() {
   const setFiles = useImageStore((state) => state.setFiles);
   const appendFiles = useImageStore((state) => state.appendFiles);
-  const setSelectedIndex = useImageStore((state) => state.setSelectedIndex);
   const setCurrentImageData = useImageStore(
     (state) => state.setCurrentImageData,
   );
@@ -95,6 +94,24 @@ export function useFolderScanner() {
   const prevSelectedIdRef = useRef<string | null>(null);
   const queuedFolderRequest = useRef<FolderRequest | null>(null);
   const openFolderRef = useRef<OpenFolder | null>(null);
+  const requestedPhoto = useRef<string | null>(null);
+
+  const selectRequestedPhoto = useCallback(
+    (selectFirst = false) => {
+      const { files } = useImageStore.getState();
+      const path = requestedPhoto.current;
+      const index = path
+        ? files.findIndex((file) => file.path === path)
+        : selectFirst
+          ? 0
+          : -1;
+
+      if (!files[index]) return;
+      requestedPhoto.current = null;
+      selectSingleByIndex(index);
+    },
+    [selectSingleByIndex],
+  );
 
   const pendingBatch = useRef<FileMetadata[]>([]);
   const flushTimer = useRef<number | null>(null);
@@ -133,7 +150,6 @@ export function useFolderScanner() {
     batch?: UnlistenFn;
     complete?: UnlistenFn;
     error?: UnlistenFn;
-    total?: UnlistenFn;
   }>({});
   const cleanupScanListeners = useCallback(() => {
     scanListeners.current.batch?.();
@@ -141,8 +157,6 @@ export function useFolderScanner() {
     scanListeners.current.complete?.();
 
     scanListeners.current.error?.();
-
-    scanListeners.current.total?.();
 
     scanListeners.current = {};
 
@@ -186,43 +200,48 @@ export function useFolderScanner() {
       if (!folderPath) return;
 
       if (useImageStore.getState().isLoading) {
-        queuedFolderRequest.current =
-          folderPath === lastOpenedFolder.current
-            ? null
-            : { folderPath, source, initialFilePath };
+        if (folderPath !== lastOpenedFolder.current) {
+          queuedFolderRequest.current = { folderPath, source, initialFilePath };
+
+          return;
+        }
+
+        queuedFolderRequest.current = null;
+        if (initialFilePath) {
+          requestedPhoto.current = initialFilePath;
+          useImageStore.getState().deselectAll();
+          useFilterStore.getState().clearFilters();
+          flushPendingBatch();
+          selectRequestedPhoto();
+        }
 
         return;
       }
 
-      if (folderPath !== lastOpenedFolder.current) {
+      requestedPhoto.current = initialFilePath;
+      setIsLoading(true);
+      // Even a rescan of the same folder must not satisfy a new file request
+      // from the previous list or leave an old photograph editable on failure.
+      setFiles([]);
+      setCurrentImageData(null);
+      if (initialFilePath || folderPath !== lastOpenedFolder.current) {
         useFilterStore.getState().clearFilters();
       }
       lastOpenedFolder.current = folderPath;
       setCurrentFolderPath(folderPath);
       setFolderScanError(null);
-      setIsLoading(true);
 
       if (source === "picker") {
         useFileSystemStore.getState().selectItem(folderPath);
       }
 
       let isFirstBatch = true;
-      let didSelectInitialFile = false;
-
-      const selectInitialFile = (fallbackToFirst = false) => {
-        const { files } = useImageStore.getState();
-        let index = initialFilePath
-          ? files.findIndex((file) => file.path === initialFilePath)
-          : -1;
-
-        if (index < 0 && fallbackToFirst) {
-          index = 0;
-        }
-
-        if (index >= 0 && index < files.length) {
-          selectSingleByIndex(index);
-          didSelectInitialFile = true;
-        }
+      const failScan = (error: unknown) => {
+        console.error("Folder scan failed:", error);
+        setFiles([]);
+        setCurrentImageData(null);
+        setFolderScanError("This folder could not be scanned.");
+        finishScan();
       };
 
       try {
@@ -234,30 +253,19 @@ export function useFolderScanner() {
             if (isFirstBatch) {
               isFirstBatch = false;
               setFiles(payload);
-              selectInitialFile(!initialFilePath);
+              selectRequestedPhoto(true);
             } else {
               pendingBatch.current.push(...payload);
 
               if (
-                initialFilePath &&
-                payload.some((file) => file.path === initialFilePath)
+                requestedPhoto.current &&
+                payload.some((file) => file.path === requestedPhoto.current)
               ) {
                 flushPendingBatch();
-                selectInitialFile();
+                selectRequestedPhoto();
               } else {
                 schedulePendingBatch();
               }
-            }
-          },
-        );
-
-        scanListeners.current.total = await listen<number>(
-          "folder-total",
-          ({ payload }) => {
-            if (payload === 0) {
-              setFiles([]);
-              setSelectedIndex(null);
-              setCurrentImageData(null);
             }
           },
         );
@@ -267,8 +275,17 @@ export function useFolderScanner() {
           () => {
             flushPendingBatch();
 
-            if (initialFilePath && !didSelectInitialFile) {
-              selectInitialFile(true);
+            if (requestedPhoto.current && !queuedFolderRequest.current) {
+              const name = requestedPhoto.current.split(/[\\/]/).pop();
+
+              requestedPhoto.current = null;
+              void message(
+                `“${name}” was not found among the supported, visible photos in this folder.`,
+                {
+                  kind: "warning",
+                  title: "Photo unavailable",
+                },
+              );
             }
 
             finishScan();
@@ -277,24 +294,16 @@ export function useFolderScanner() {
 
         scanListeners.current.error = await listen<string>(
           "folder-scan-error",
-          ({ payload }) => {
-            console.error("Folder scan failed:", payload);
-            flushPendingBatch();
-            setFolderScanError("This folder could not be scanned.");
-            finishScan();
-          },
+          ({ payload }) => failScan(payload),
         );
 
         await api.fs.startFolderScan({ folderPath });
       } catch (error) {
-        console.error("Failed to start folder scan:", error);
-        setFolderScanError("This folder could not be scanned.");
-        finishScan();
+        failScan(error);
       }
     },
     [
       appendFiles,
-      cleanupScanListeners,
       finishScan,
       flushPendingBatch,
       schedulePendingBatch,
@@ -303,8 +312,7 @@ export function useFolderScanner() {
       setFolderScanError,
       setFiles,
       setIsLoading,
-      setSelectedIndex,
-      selectSingleByIndex,
+      selectRequestedPhoto,
     ],
   );
 
@@ -347,10 +355,11 @@ export function useFolderScanner() {
       if (
         currentSelected &&
         currentSelected !== prevSelectedIdRef.current &&
-        currentSelected !== lastOpenedFolder.current
+        (currentSelected !== lastOpenedFolder.current ||
+          queuedFolderRequest.current)
       ) {
         prevSelectedIdRef.current = currentSelected;
-        openFolder(currentSelected);
+        openFolder(currentSelected, "tree");
       }
       prevSelectedIdRef.current = currentSelected;
     });

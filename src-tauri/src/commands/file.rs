@@ -1,5 +1,7 @@
 use anyhow::anyhow;
 use base64::{engine::general_purpose, Engine as _};
+use std::collections::HashSet;
+use std::fs::DirEntry;
 use std::path::PathBuf;
 use tauri::Emitter;
 use tauri::Manager;
@@ -18,6 +20,23 @@ pub struct FileMetadata {
     height: Option<u32>,
     file_size: u64,
     file_name: String,
+    edited: bool,
+}
+
+// Only count regular, full-filename siblings such as scene.CR3.exts. Reuse
+// the directory listing so opening a folder never needs to read each recipe.
+fn saved_images(entries: &[DirEntry]) -> HashSet<PathBuf> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()? != "exts" || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let image = path.with_extension("");
+            is_valid_file(&image).then_some(image)
+        })
+        .collect()
 }
 
 fn is_valid_file(path: &PathBuf) -> bool {
@@ -80,6 +99,7 @@ pub fn start_folder_scan(folder_path: String, app_handle: tauri::AppHandle) -> R
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_default();
 
+            let edited = saved_images(&all_files);
             for file in &all_files {
                 let path = file.path();
 
@@ -102,6 +122,7 @@ pub fn start_folder_scan(folder_path: String, app_handle: tauri::AppHandle) -> R
                     height: None,
                     file_size,
                     file_name,
+                    edited: edited.contains(&path),
                 });
 
                 exif_paths.push(path.to_string_lossy().to_string());
@@ -171,11 +192,15 @@ pub fn start_folder_scan(folder_path: String, app_handle: tauri::AppHandle) -> R
 
 #[tauri::command]
 pub async fn get_file_metadata(folder_path: String) -> Vec<FileMetadata> {
-    let paths = std::fs::read_dir(folder_path).unwrap(); // Unwrap might panic, discouraged from using it. Either use pattern matching or unrwap_or/unwrap_or_else
+    let Ok(paths) = std::fs::read_dir(folder_path) else {
+        return Vec::new();
+    };
 
+    let entries: Vec<_> = paths.flatten().collect();
+    let edited = saved_images(&entries);
     let mut files = vec![];
 
-    for entry in paths.flatten() {
+    for entry in entries {
         let path = entry.path();
 
         if is_valid_file(&path) {
@@ -197,11 +222,40 @@ pub async fn get_file_metadata(folder_path: String) -> Vec<FileMetadata> {
                 height: None,
                 file_size: metadata.len(),
                 file_name,
+                edited: edited.contains(&path),
             });
         }
     }
 
     files
+}
+
+#[test]
+fn scan_counts_only_full_filename_edit_files() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder = std::env::temp_dir().join(format!("extents-scan-{}-{id}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    for name in [
+        "scene.CR3.exts",
+        "scene.exts",
+        ".scene.jpg.exts",
+        "scene.jpg.exts.tmp",
+    ] {
+        fs::File::create(folder.join(name)).unwrap();
+    }
+    fs::create_dir(folder.join("scene.tif.exts")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("scene.CR3.exts", folder.join("scene.jpg.exts")).unwrap();
+    let entries: Vec<_> = fs::read_dir(&folder).unwrap().map(Result::unwrap).collect();
+    let images = saved_images(&entries);
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(images, HashSet::from([folder.join("scene.CR3")]));
 }
 
 #[tauri::command]

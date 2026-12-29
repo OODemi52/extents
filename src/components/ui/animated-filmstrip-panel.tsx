@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -126,6 +127,25 @@ export function AnimatedFilmstripPanel({
     [onHeightCommit],
   );
 
+  const separatorProps = {
+    role: "separator",
+    tabIndex: 0,
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+
+      event.preventDefault();
+      const nextHeight = clampHeight(
+        liveHeightRef.current + (event.key === "ArrowUp" ? 16 : -16),
+        minHeight,
+        maxHeight,
+      );
+
+      liveHeightRef.current = nextHeight;
+      setLiveHeight(nextHeight);
+      onHeightCommit(nextHeight);
+    },
+  };
+
   const transition =
     motionEnabled && !isResizing ? FILMSTRIP_PANEL_TRANSITION : { duration: 0 };
 
@@ -159,7 +179,7 @@ export function AnimatedFilmstripPanel({
           aria-valuenow={Math.round(liveHeight)}
           className="workspace-sash workspace-sash-horizontal absolute inset-x-0 top-0 z-30 cursor-row-resize touch-none"
           data-active={isResizing ? "true" : undefined}
-          role="separator"
+          {...separatorProps}
           onPointerCancel={handleResizeEnd}
           onPointerDown={handleResizeStart}
           onPointerMove={handleResizeMove}

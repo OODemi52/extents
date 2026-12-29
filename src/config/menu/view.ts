@@ -38,12 +38,7 @@ export async function createViewSubmenu() {
     text: "Toggle File Browser",
     checked: useLayoutStore.getState().panels.sidebar,
     accelerator: "P",
-    action: () => {
-      const { panels, togglePanel } = useLayoutStore.getState();
-
-      togglePanel("sidebar");
-      void fileBrowser.setChecked(!panels.sidebar);
-    },
+    action: () => useLayoutStore.getState().togglePanel("sidebar"),
   });
 
   const panelGroup: CheckMenuItem[] = [];
@@ -99,11 +94,17 @@ export async function createViewSubmenu() {
       useLayoutStore.getState().activeEditTab !== "presets",
     accelerator: "E",
     action: (id) => {
-      const { activeLayout, panels, setActiveLayout, setPanelVisible } =
-        useLayoutStore.getState();
+      const {
+        activeLayout,
+        panels,
+        sidePanelsHidden,
+        setActiveLayout,
+        setPanelVisible,
+      } = useLayoutStore.getState();
       const isEditableView =
         activeLayout === "detail" || activeLayout === "compare";
-      const isEditPanelVisible = panels.editPanel && !panels.infoPanel;
+      const isEditPanelVisible =
+        !sidePanelsHidden && panels.editPanel && !panels.infoPanel;
 
       if (!isEditableView) {
         setActiveLayout("detail");
@@ -128,22 +129,7 @@ export async function createViewSubmenu() {
     text: "Info",
     checked: useLayoutStore.getState().panels.infoPanel,
     accelerator: "I",
-    action: (id) => {
-      const { activeEditTab, panels, togglePanel } = useLayoutStore.getState();
-      const willOpen = !panels.infoPanel;
-
-      togglePanel("infoPanel");
-      setExclusiveChecked(
-        panelGroup,
-        willOpen
-          ? id
-          : panels.editPanel
-            ? activeEditTab === "presets"
-              ? "view.presets"
-              : "view.edit"
-            : null,
-      );
-    },
+    action: () => useLayoutStore.getState().togglePanel("infoPanel"),
   });
 
   const keywords = await CheckMenuItem.new({
@@ -664,10 +650,14 @@ export async function createViewSubmenu() {
   useLayoutStore.subscribe((state) => {
     void enableInspector.setChecked(state.inspectorEnabled);
     void inspectorView.setEnabled(state.inspectorEnabled);
-    void fileBrowser.setChecked(state.panels.sidebar);
+    void fileBrowser.setChecked(
+      !state.sidePanelsHidden && state.panels.sidebar,
+    );
     void filmstrip.setChecked(state.panels.filmstrip);
 
-    if (state.panels.infoPanel) {
+    if (state.sidePanelsHidden) {
+      setExclusiveChecked(panelGroup, null);
+    } else if (state.panels.infoPanel) {
       setExclusiveChecked(panelGroup, "view.info");
     } else if (state.panels.editPanel) {
       setExclusiveChecked(

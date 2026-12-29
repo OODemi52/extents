@@ -68,7 +68,7 @@ export function usePanelResize({
       "aria-valuemin": min,
       "aria-valuenow": Math.round(liveWidth),
       role: "separator",
-      tabIndex: -1,
+      tabIndex: 0,
       onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
 
