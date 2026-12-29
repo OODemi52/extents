@@ -49,8 +49,7 @@ pub fn run() {
                 }
             };
 
-            let db =
-                DbConnection::init_db_connection().expect("Failed to initialize Extents database");
+            let db = DbConnection::init_db_connection(&app.config().identifier)?;
 
             let state = AppState::new(db, window.clone());
 
