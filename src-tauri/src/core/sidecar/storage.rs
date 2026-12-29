@@ -1,20 +1,41 @@
-//! Conditional publication of small edit documents. The temp file is both
-//! the staging area and an exclusive reservation shared by Extents writers.
+//! Serialize Extents writers on a read-only handle to the photo. The OS
+//! releases the lock on exit, even if a writer leaves a staging file behind.
 use super::{invalid, EditRevision, SidecarError};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
 pub(super) fn fingerprint(path: &Path) -> Result<String, SidecarError> {
+    fingerprint_file(path, &open_photo(path)?)
+}
+
+fn open_photo(path: &Path) -> Result<File, SidecarError> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ keeps the source from being replaced during the read.
+        options.share_mode(1);
+    }
+    options
+        .open(path)
+        .map_err(|source| SidecarError::ReadFailed {
+            path: path.into(),
+            source,
+        })
+}
+
+fn fingerprint_file(path: &Path, file: &File) -> Result<String, SidecarError> {
     let read = |source| SidecarError::ReadFailed {
         path: path.into(),
         source,
     };
-    let file = File::open(path).map_err(read)?;
     if !file.metadata().map_err(read)?.is_file() {
         return Err(invalid(path, "expected a regular photograph"));
     }
@@ -47,14 +68,27 @@ pub(super) fn document(path: &Path) -> Result<Option<Vec<u8>>, SidecarError> {
     Ok(Some(bytes))
 }
 
-struct Reservation<'a>(Option<&'a Path>);
+struct StagingPath(Option<PathBuf>);
 
-impl Drop for Reservation<'_> {
+impl Drop for StagingPath {
     fn drop(&mut self) {
-        // Only constructed after create_new succeeded. Leave a competing
-        // writer's reservation (or a file left by a crash) alone.
-        if let Some(path) = self.0 {
+        if let Some(path) = &self.0 {
             let _ = fs::remove_file(path);
+        }
+    }
+}
+
+// A crashed process can leave a partial file. Never reuse or delete it, even
+// if its PID has been recycled. Only our own successful create_new is ours.
+fn stage(file: &Path) -> Result<(PathBuf, File), SidecarError> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = file.with_file_name(format!(".extents-{}-{id}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(handle) => return Ok((path, handle)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(SidecarError::WriteFailed { path, source }),
         }
     }
 }
@@ -65,28 +99,37 @@ pub(super) fn publish(
     expected: &EditRevision,
     bytes: &[u8],
 ) -> Result<EditRevision, SidecarError> {
-    let tmp = file.with_file_name(format!(
-        ".{}.tmp",
-        file.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    let (tmp, staged) = stage(file)?;
+    let mut cleanup = StagingPath(Some(tmp.clone()));
     let write = |source| SidecarError::WriteFailed {
         path: tmp.clone(),
         source,
     };
-    let staged = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(write)?;
-    let mut reservation = Reservation(Some(&tmp));
     let mut staged = staged;
     staged.write_all(bytes).map_err(write)?;
     staged.sync_all().map_err(write)?;
     drop(staged);
 
-    // Read after acquiring the reservation and after the slow temp-file sync.
-    // File sizes and mtimes alone miss replacements made in place.
-    if fingerprint(source)? != expected.source {
+    // The photo exists even before the first sidecar and, unlike the sidecar,
+    // is never replaced by an Extents save. Keep the handle through rename.
+    let photo = open_photo(source)?;
+    match photo.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(invalid(
+                file,
+                "another writer is saving this photo. Retry the save.",
+            ));
+        }
+        Err(TryLockError::Error(source)) => {
+            return Err(SidecarError::WriteFailed {
+                path: file.into(),
+                source,
+            });
+        }
+    }
+    // Windows locks can exclude other readers. Hash through the locked handle.
+    if fingerprint_file(source, &photo)? != expected.source {
         return Err(invalid(
             source,
             "photo changed while editing. Reopen it before saving.",
@@ -99,14 +142,29 @@ pub(super) fn publish(
             "another editor changed this photo's edits. Your draft was kept.",
         ));
     }
+    #[cfg(unix)]
+    {
+        // An advisory lock follows an inode, even if the path was replaced.
+        use std::os::unix::fs::MetadataExt;
+        let read = |error| SidecarError::ReadFailed {
+            path: source.into(),
+            source: error,
+        };
+        let locked = photo.metadata().map_err(read)?;
+        let latest = fs::metadata(source).map_err(read)?;
+        if (locked.dev(), locked.ino()) != (latest.dev(), latest.ino()) {
+            return Err(invalid(
+                source,
+                "photo replaced while saving. Reopen it before saving.",
+            ));
+        }
+    }
     fs::rename(&tmp, file).map_err(|source| SidecarError::RenameFailed {
         from: tmp.clone(),
         to: file.into(),
         source,
     })?;
-    // The name is available to the next writer immediately after the rename.
-    // Disarm cleanup so it cannot unlink the next reservation.
-    reservation.0 = None;
+    cleanup.0 = None;
     Ok(EditRevision {
         source: expected.source.clone(),
         document: Some(digest(bytes)),

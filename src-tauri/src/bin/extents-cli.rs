@@ -775,18 +775,90 @@ mod tests {
     }
 
     #[test]
-    fn busy_reservation_preserves_competing_write_and_retry_succeeds() -> Result<()> {
+    fn a_stale_legacy_temp_file_is_preserved_and_does_not_block_saving() -> Result<()> {
         let folder = Fixture::new()?;
         let photo = folder.0.join("Frame.ARW");
         std::fs::write(&photo, b"first")?;
-        let reserved = folder.0.join(".Frame.ARW.exts.tmp");
-        std::fs::write(&reserved, b"busy")?;
+        let old = folder.0.join(".Frame.ARW.exts.tmp");
+        std::fs::write(&old, b"interrupted")?;
+        save(&photo, &["--exposure-ev", "1"])?;
+        assert_eq!(load_source_sidecar(&photo)?.recipe().exposure_ev, 1.);
+        assert_eq!(std::fs::read(&old)?, b"interrupted");
+        assert_eq!(std::fs::read(&photo)?, b"first");
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_writer_blocks_publication_and_releases_on_close() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"first")?;
         let snapshot = load_source_sidecar(&photo)?;
-        assert!(save_sidecar(photo.to_str().unwrap(), &snapshot).is_err());
-        assert_eq!(std::fs::read(&reserved)?, b"busy");
-        std::fs::remove_file(&reserved)?;
+        let writer = std::fs::File::open(&photo)?;
+        writer.try_lock()?;
+        let error = save_sidecar(photo.to_str().unwrap(), &snapshot).unwrap_err();
+        assert!(error.to_string().contains("another writer"));
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 1);
+        drop(writer);
         save_sidecar(photo.to_str().unwrap(), &snapshot)?;
-        assert!(!reserved.exists());
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 2);
+        assert_eq!(std::fs::read(&photo)?, b"first");
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_writer_cannot_strand_the_lock() -> Result<()> {
+        const CHILD: &str = "EXTENTS_TEST_EXIT_DURING_SAVE";
+        if std::env::var_os(CHILD).is_some() {
+            // The parent supplies an isolated working directory. Simulate an
+            // abrupt exit with a partial staging file and no Rust destructors.
+            let writer = std::fs::File::open("Frame.ARW")?;
+            writer.try_lock()?;
+            let mut staged = std::fs::File::create_new("interrupted.tmp")?;
+            staged.write_all(b"partial")?;
+            std::process::exit(0);
+        }
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"first")?;
+        save(&photo, &["--exposure-ev", "1"])?;
+        let starting = load_source_sidecar(&photo)?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "tests::an_interrupted_writer_cannot_strand_the_lock",
+            ])
+            .env(CHILD, "1")
+            .current_dir(&folder.0)
+            .status()?;
+        assert!(status.success());
+        assert_eq!(std::fs::read(folder.0.join("interrupted.tmp"))?, b"partial");
+        assert_eq!(starting.revision(), load_source_sidecar(&photo)?.revision());
+        save(&photo, &["--exposure-ev", "-2"])?;
+        assert_eq!(load_source_sidecar(&photo)?.recipe().exposure_ev, -2.);
+        assert_eq!(std::fs::read(&photo)?, b"first");
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn failure_after_staging_cleans_up_and_allows_a_retry() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"first")?;
+        let snapshot = load_source_sidecar(&photo)?;
+        let destination = folder.0.join("Frame.ARW.exts");
+        std::fs::create_dir(&destination)?;
+        let error = save_sidecar(photo.to_str().unwrap(), &snapshot).unwrap_err();
+        assert!(error.to_string().contains("regular edit file"));
+        assert!(destination.is_dir());
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 2);
+        std::fs::remove_dir(&destination)?;
+        save_sidecar(photo.to_str().unwrap(), &snapshot)?;
+        assert!(destination.is_file());
+        assert_eq!(std::fs::read(&photo)?, b"first");
+        assert_eq!(std::fs::read_dir(&folder.0)?.count(), 2);
         Ok(())
     }
 
