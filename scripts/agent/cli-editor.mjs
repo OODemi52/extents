@@ -126,7 +126,9 @@ async function sidecarSnapshot(path) {
 async function sourceSignature(source) {
   const info = await stat(source, { bigint: true });
   if (!info.isFile()) throw new Error("Source must be a regular image file");
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String).join(":");
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs]
+    .map(String)
+    .join(":");
 }
 
 /** A narrow adapter: model arguments never become shell commands or file paths. */
@@ -162,15 +164,16 @@ export class CliEditor {
 
   async command(args) {
     this.signal?.throwIfAborted();
+    const signal = args[0] === "save-recipe" ? undefined : this.signal;
     try {
       const { stdout } = await execute(this.cli, args, {
         timeout: 120_000,
         maxBuffer: 4 * 1024 * 1024,
-        signal: this.signal,
+        signal,
       });
       return JSON.parse(stdout);
     } catch (error) {
-      if (this.signal?.aborted) throw this.signal.reason;
+      if (signal?.aborted) throw signal.reason;
       // Do not include subprocess environment, request headers or model credentials.
       throw new Error(error.stderr?.trim() || error.message);
     }
@@ -214,9 +217,13 @@ export class CliEditor {
     if (!report.revision?.source)
       throw new Error("Preview did not identify its source and edit revision");
     this.revision ??= report.revision;
-    if (report.revision.source !== this.revision.source ||
-        report.revision.document !== this.revision.document)
-      throw new Error("Photo or sidecar changed. Reopen the photo before rendering.");
+    if (
+      report.revision.source !== this.revision.source ||
+      report.revision.document !== this.revision.document
+    )
+      throw new Error(
+        "Photo or sidecar changed. Reopen the photo before rendering.",
+      );
     await writeFile(
       join(this.directory, `${id}-render.json`),
       JSON.stringify(report, null, 2) + "\n",
@@ -235,7 +242,8 @@ export class CliEditor {
     };
   }
 
-  async save(preview) {
+  async save(preview, signal) {
+    signal?.throwIfAborted();
     await this.assertSourceUnchanged();
     const current = await sidecarSnapshot(this.sidecarPath);
     if (current.hash !== this.expectedSidecar.hash) {
@@ -261,6 +269,8 @@ export class CliEditor {
     await writeFile(recipePath, JSON.stringify(replacement, null, 2) + "\n", {
       flag: "wx",
     });
+    signal?.throwIfAborted();
+    this.signal?.throwIfAborted();
     try {
       const report = await this.command([
         "save-recipe",
@@ -275,17 +285,25 @@ export class CliEditor {
           "Extents did not confirm the selected recipe was saved",
         );
       }
-      const confirmed = await sidecarSnapshot(this.sidecarPath);
-      if (
-        confirmed.bytes === null ||
-        !recipesEqual(JSON.parse(confirmed.bytes).recipe, recipe)
-      ) {
-        throw new Error(
-          "Sidecar changed before save confirmation; inspect the saved file",
-        );
-      }
-      this.expectedSidecar = confirmed;
+      if (!report.revision || report.revision.source !== this.revision.source)
+        throw new Error("Missing native save receipt");
       this.revision = report.revision;
+      try {
+        const confirmed = await sidecarSnapshot(this.sidecarPath);
+        if (
+          !confirmed.bytes ||
+          !recipesEqual(JSON.parse(confirmed.bytes).recipe, recipe)
+        )
+          throw new Error("The edit file changed after saving");
+        this.expectedSidecar = confirmed;
+      } catch (error) {
+        // The writer already confirmed the chosen recipe. A later outside
+        // write can supersede it. Require a fresh open before editing again.
+        this.revision = null;
+        report.warnings = [
+          "Save confirmed. Reopen to verify the latest edit: " + error.message,
+        ];
+      }
       return report;
     } catch (error) {
       error.sidecarWriteAttempted = true;

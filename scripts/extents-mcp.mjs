@@ -98,22 +98,32 @@ export function createMcpServer(service) {
         ),
     })
     .strict();
-  const reply = async (operation) => {
+  const reply = async (operation, saving = false) => {
     try {
       const { info, preview } = await operation();
-      const bytes = await readFile(preview.path);
-      if (bytes.length > MAX_MCP_PNG_BYTES)
-        throw new Error(
-          "Preview exceeds the 6 MiB MCP image limit; reopen the source with a smaller max_long_edge",
+      let image;
+      try {
+        const bytes = await readFile(preview.path);
+        if (bytes.length > MAX_MCP_PNG_BYTES)
+          throw new Error(
+            "Preview exceeds the 6 MiB MCP image limit; reopen the source with a smaller max_long_edge",
+          );
+        image = {
+          type: "image",
+          data: bytes.toString("base64"),
+          mimeType: "image/png",
+        };
+      } catch (error) {
+        if (!saving || info.last_save_confirmed !== true) throw error;
+        (info.warnings ??= []).push(
+          "Saved successfully. Preview attachment unavailable: " +
+            error.message,
         );
+      }
       return {
         content: [
           { type: "text", text: JSON.stringify(info) },
-          {
-            type: "image",
-            data: bytes.toString("base64"),
-            mimeType: "image/png",
-          },
+          ...(image ? [image] : []),
         ],
         structuredContent: info,
       };
@@ -179,7 +189,8 @@ export function createMcpServer(service) {
         openWorldHint: false,
       },
     },
-    (args) => reply(() => service.saveCandidate(args)),
+    (args, { signal }) =>
+      reply(() => service.saveCandidate(args, signal), true),
   );
   return server;
 }

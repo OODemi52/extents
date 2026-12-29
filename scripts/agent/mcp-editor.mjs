@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { previewInfo, reviewPage } from "./artifacts.mjs";
+import { previewInfo, reviewPage, reportOutcome } from "./artifacts.mjs";
 import { RAW_HIGHLIGHT_NOTE, validateRecipe } from "./cli-editor.mjs";
 import { RetainedEditor } from "./retained-editor.mjs";
 
@@ -45,9 +45,13 @@ export class McpEditingService {
     this.queue = Promise.resolve();
   }
 
-  enqueue(operation) {
+  enqueue(operation, signal) {
     if (this.closing) return Promise.reject(new Error("MCP editor is closing"));
-    const result = this.queue.then(operation);
+    const result = this.queue.then(() => {
+      this.options.signal?.throwIfAborted();
+      signal?.throwIfAborted();
+      return operation();
+    });
     this.queue = result.catch(() => {});
     return result;
   }
@@ -87,6 +91,7 @@ export class McpEditingService {
         last_confirmed_saved_recipe: record.lastSavedRecipe,
         selected_preview_id: record.selectedPreviewId ?? null,
         last_save_confirmed: record.saved,
+        ...(record.warnings?.length ? { warnings: [...record.warnings] } : {}),
         candidates: record.previews.map((p) => ({
           preview_id: p.id,
           recipe: p.recipe,
@@ -212,7 +217,7 @@ export class McpEditingService {
     });
   }
 
-  saveCandidate({ image_id: imageId, preview_id: previewId, summary }) {
+  saveCandidate({ image_id: imageId, preview_id: previewId, summary }, signal) {
     return this.enqueue(async () => {
       const current = this.requireImage(imageId);
       text(summary, "summary", 4000);
@@ -221,44 +226,59 @@ export class McpEditingService {
       if (!preview)
         throw new Error("Select a preview rendered for this image handle");
       await editor.assertSourceUnchanged();
-      record.selectedPreviewId = preview.id;
-      record.summary = summary;
-      record.saved = false;
+      signal?.throwIfAborted();
       await writeFile(
         join(record.directory, "selected-recipe.json"),
         JSON.stringify(preview.recipe, null, 2) + "\n",
       );
+      const persist = this.options.save !== false;
+      if (persist) await this.log(record, { type: "save_started", previewId });
+      this.options.signal?.throwIfAborted();
+      signal?.throwIfAborted();
+      // This is the write boundary. Once the native command is running, wait
+      // for its receipt even if the requesting connection goes away.
+      record.selectedPreviewId = preview.id;
+      record.summary = summary;
+      record.saved = false;
+      delete record.save;
+      delete record.error;
+      delete record.warnings;
       try {
-        if (this.options.save !== false) {
-          await this.log(record, { type: "save_started", previewId });
-          record.save = await editor.save(preview);
+        if (persist) {
+          record.save = await editor.save(preview, signal);
           record.saved = true;
           record.lastSavedRecipe = preview.recipe;
+          if (record.save.warnings) record.warnings = [...record.save.warnings];
         }
-        record.status = "completed";
-        delete record.error;
-        await this.log(record, {
+      } catch (error) {
+        if (error.sidecarWriteAttempted) record.saved = null;
+        record.status = signal?.aborted ? "cancelled" : "failed";
+        record.error = error.message;
+        await reportOutcome(record, "Event log", () =>
+          this.log(record, {
+            type: "save_failed",
+            previewId,
+            saved: record.saved,
+            error: error.message,
+          }),
+        );
+        await reportOutcome(record, "Review files", () =>
+          this.artifacts(record),
+        );
+        throw error;
+      }
+      record.status = "completed";
+      await reportOutcome(record, "Event log", () =>
+        this.log(record, {
           type: "selected",
           previewId,
           saved: record.saved,
           summary,
-        });
-        await this.artifacts(record);
-        return this.response(current, preview);
-      } catch (error) {
-        if (error.sidecarWriteAttempted) record.saved = null;
-        record.status = "failed";
-        record.error = error.message;
-        await this.log(record, {
-          type: "save_failed",
-          previewId,
-          saved: record.saved,
-          error: error.message,
-        });
-        await this.artifacts(record);
-        throw error;
-      }
-    });
+        }),
+      );
+      await reportOutcome(record, "Review files", () => this.artifacts(record));
+      return this.response(current, preview);
+    }, signal);
   }
 
   async releaseCurrent() {
@@ -267,8 +287,12 @@ export class McpEditingService {
     this.current = undefined;
     await current.editor.close?.();
     if (current.record.status === "running") current.record.status = "closed";
-    await this.log(current.record, { type: "closed" });
-    await this.artifacts(current.record);
+    await reportOutcome(current.record, "Closing log", () =>
+      this.log(current.record, { type: "closed" }),
+    );
+    await reportOutcome(current.record, "Closing report", () =>
+      this.artifacts(current.record),
+    );
   }
 
   close() {

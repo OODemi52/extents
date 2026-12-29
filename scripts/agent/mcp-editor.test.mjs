@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -360,3 +367,91 @@ test("MCP arguments reject unknown, duplicate, and missing flags", () => {
   for (const args of [["--unknown"], ["--cli"], ["--no-save", "--no-save"]])
     assert.throws(() => parseMcpArguments(args));
 });
+
+test("a real SDK cancellation before dequeue prevents the save", async (t) => {
+  const f = await fixture(t);
+  let release, queued, aborted;
+  const gate = new Promise((r) => {
+    release = r;
+  });
+  const queuedCall = new Promise((r) => {
+    queued = r;
+  });
+  const cancelled = new Promise((r) => {
+    aborted = r;
+  });
+  f.service.enqueue(() => gate);
+  const save = f.service.saveCandidate.bind(f.service);
+  f.service.saveCandidate = (args, signal) => {
+    assert.ok(signal);
+    signal.addEventListener("abort", () => aborted(), { once: true });
+    queued();
+    return save(args, signal);
+  };
+  const ctl = new AbortController();
+  const response = f.client.callTool(
+    {
+      name: "save_candidate",
+      arguments: {
+        image_id: f.imageId,
+        preview_id: "000-baseline",
+        summary: "Cancel before saving",
+      },
+    },
+    undefined,
+    { signal: ctl.signal },
+  );
+  try {
+    await queuedCall;
+    ctl.abort(new Error("withdrew approval"));
+    await assert.rejects(response, /withdrew approval/);
+    await cancelled;
+  } finally {
+    release();
+  }
+  await f.service.queue;
+  assert.equal(f.saves.length, 0);
+  assert.equal(f.service.current.record.selectedPreviewId, undefined);
+});
+
+test("an abort during source preflight does not dispatch a write", async (t) => {
+  const f = await fixture(t);
+  const ctl = new AbortController();
+  f.editors[0].assertSourceUnchanged = async () =>
+    ctl.abort(new Error("cancelled during preflight"));
+  await assert.rejects(
+    f.service.saveCandidate(
+      { image_id: f.imageId, preview_id: "000-baseline", summary: "cancel" },
+      ctl.signal,
+    ),
+    /cancelled during preflight/,
+  );
+  assert.equal(f.saves.length, 0);
+});
+
+for (const failure of ["PNG", "report"])
+  test(
+    "a missing " + failure + " cannot mask a confirmed MCP write",
+    async (t) => {
+      const f = await fixture(t);
+      const { directory, previews } = f.service.current.record;
+      if (failure === "PNG") await rm(previews[0].path);
+      else {
+        await rename(
+          join(directory, "result.json"),
+          join(directory, "initial.json"),
+        );
+        await mkdir(join(directory, "result.json"));
+      }
+      const response = await f.call("save_candidate", {
+        image_id: f.imageId,
+        preview_id: "000-baseline",
+        summary: "Save",
+      });
+      assert.equal(response.isError, undefined);
+      assert.equal(response.structuredContent.last_save_confirmed, true);
+      assert.ok(response.structuredContent.warnings.length);
+      assert.equal(f.saves.length, 1);
+      if (failure === "PNG") assert.equal(response.content.length, 1);
+    },
+  );

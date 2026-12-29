@@ -17,7 +17,7 @@ import {
   validateRecipe,
 } from "./cli-editor.mjs";
 import { RetainedEditor } from "./retained-editor.mjs";
-import { previewInfo, reviewPage } from "./artifacts.mjs";
+import { previewInfo, reviewPage, reportOutcome } from "./artifacts.mjs";
 
 export const TOOLS = [
   {
@@ -232,6 +232,7 @@ export async function runAgent(options, dependencies = {}) {
         signal?.throwIfAborted();
         result.steps = step + 1;
         const response = await dependencies.model.respond(event, { signal });
+        signal?.throwIfAborted();
         await log({
           type: "model_response",
           step: result.steps,
@@ -300,7 +301,9 @@ export async function runAgent(options, dependencies = {}) {
         );
         if (save) {
           await log({ type: "save_started", selectedPreviewId: selected.id });
-          result.save = await editor.save(selected);
+          signal?.throwIfAborted();
+          result.save = await editor.save(selected, signal);
+          if (result.save.warnings) result.warnings = [...result.save.warnings];
           result.saved = true;
         }
         result.status = "completed";
@@ -319,18 +322,24 @@ export async function runAgent(options, dependencies = {}) {
       result.cleanupError = error.message ?? String(error);
     }
   }
-  await log({
-    type: "finished",
-    status: result.status,
-    saved: result.saved,
-    error: result.error ?? null,
-    selectedPreviewId: result.selectedPreviewId ?? null,
-  });
-  await writeFile(
-    join(directory, "result.json"),
-    JSON.stringify(result, null, 2) + "\n",
-    { flag: "wx" },
+  await reportOutcome(result, "Event log", () =>
+    log({
+      type: "finished",
+      status: result.status,
+      saved: result.saved,
+      error: result.error ?? null,
+      selectedPreviewId: result.selectedPreviewId ?? null,
+    }),
   );
-  await reviewPage(directory, result);
+  await reportOutcome(result, "Result file", () =>
+    writeFile(
+      join(directory, "result.json"),
+      JSON.stringify(result, null, 2) + "\n",
+      { flag: "wx" },
+    ),
+  );
+  await reportOutcome(result, "Review page", () =>
+    reviewPage(directory, result),
+  );
   return result;
 }

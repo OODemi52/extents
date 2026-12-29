@@ -345,3 +345,22 @@ test("CLI flags are explicit and reject accidental or unknown options", () => {
   ])
     assert.throws(() => parseArguments(["photo.CR3", ...flags]));
 });
+
+test("a result file collision after an agent save returns the receipt", async (t) => {
+  const f = await fixture(t, [finish()], {
+    async save({ recipe }) {
+      await writeFile(join(f.options.directory, "result.json"), "existing", {
+        flag: "wx",
+      });
+      return { saved: true, recipe };
+    },
+  });
+  const result = await runAgent(f.options, f.dependencies);
+  assert.equal(result.saved, true);
+  assert.equal(result.status, "completed");
+  assert.match(result.warnings[0], /Result file/);
+  assert.equal(
+    await readFile(join(f.options.directory, "result.json"), "utf8"),
+    "existing",
+  );
+});

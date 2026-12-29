@@ -1,6 +1,19 @@
 import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+// Once bytes were committed, a failed attachment or log cannot turn the save
+// into a failure. Keep warnings with the receipt so the client needn't retry.
+export async function reportOutcome(record, label, write) {
+  try {
+    await write();
+  } catch (error) {
+    if (!record.saved && !record.error) throw error;
+    (record.warnings ??= []).push(
+      label + ": " + (error.message ?? String(error)),
+    );
+  }
+}
+
 export function previewInfo(preview) {
   return {
     preview_id: preview.id,
