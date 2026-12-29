@@ -1,14 +1,14 @@
+use super::thumbnail_jobs::ThumbnailJobs;
 use ignore::WalkBuilder;
 use rayon::ThreadPool;
 use rayon::ThreadPoolBuilder;
 use serde::Deserialize;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tauri::Manager;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::Semaphore;
 
 use crate::core::image::is_supported_raw_extension;
 
@@ -34,7 +34,7 @@ pub struct CacheManager {
     thumbnail_pool: Arc<ThreadPool>,
     preview_pool: Arc<ThreadPool>,
     metadata_pool: Arc<ThreadPool>,
-    inflight_thumbnail_generation_map: Arc<Mutex<HashMap<PathBuf, watch::Sender<bool>>>>,
+    pub(crate) thumbnail_jobs: Arc<ThumbnailJobs>,
     raw_prefetch_limiter: Arc<Semaphore>,
 }
 
@@ -86,7 +86,7 @@ impl CacheManager {
             thumbnail_pool: Arc::new(thumbnail_pool),
             preview_pool: Arc::new(preview_pool),
             metadata_pool: Arc::new(metadata_pool),
-            inflight_thumbnail_generation_map: Arc::new(Mutex::new(HashMap::new())),
+            thumbnail_jobs: Arc::default(),
             raw_prefetch_limiter: Arc::new(Semaphore::new(
                 std::thread::available_parallelism()
                     .map(|count| (count.get() / 4).max(1).min(2))
@@ -142,12 +142,6 @@ impl CacheManager {
 
     pub fn metadata_pool(&self) -> Arc<ThreadPool> {
         Arc::clone(&self.metadata_pool)
-    }
-
-    pub fn inflight_thumbnail_generation_map(
-        &self,
-    ) -> Arc<Mutex<HashMap<PathBuf, watch::Sender<bool>>>> {
-        Arc::clone(&self.inflight_thumbnail_generation_map)
     }
 
     pub fn raw_prefetch_limiter(&self) -> Arc<Semaphore> {

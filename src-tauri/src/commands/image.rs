@@ -83,62 +83,36 @@ pub fn prefetch_thumbnails(paths: Vec<String>, app_handle: tauri::AppHandle) -> 
     let cache_manager = app_handle.state::<CacheManager>();
 
     let thumbnail_pool = cache_manager.thumbnail_pool();
-    let inflight_thumbnail_generation_map = cache_manager.inflight_thumbnail_generation_map();
-    let raw_prefetch_limiter = cache_manager.raw_prefetch_limiter();
+    let workers = cache_manager
+        .thumbnail_jobs
+        .enqueue(paths, thumbnail_pool.current_num_threads())?;
 
-    std::thread::spawn(move || {
-        let cache_manager = app_handle.state::<CacheManager>();
-        thumbnail_pool.install(|| {
-            use rayon::prelude::*;
-            use tokio::sync::watch;
-
-            paths.par_iter().for_each(|path| {
-                let raw_prefetch_limiter = raw_prefetch_limiter.clone();
-                match cache_manager.get_cache_path(path, CacheType::Thumbnail) {
-                    Ok(cache_path) => {
-                        if !cache_path.exists() {
-                            let inflight_sender = {
-                                let mut map = match inflight_thumbnail_generation_map.lock() {
-                                    Ok(guard) => guard,
-                                    Err(_) => {
-                                        error!("Failed to lock inflight thumbnail map");
-                                        return;
-                                    }
-                                };
-
-                                if map.contains_key(&cache_path) {
-                                    return;
-                                }
-
-                                let (sender, _receiver) = watch::channel(false);
-                                map.insert(cache_path.clone(), sender.clone());
-                                sender
-                            };
-
-                            if let Err(error) =
-                                crate::core::cache::generator::generate_thumbnail_prefetch(
-                                    path,
-                                    &cache_path,
-                                    raw_prefetch_limiter,
-                                )
-                            {
-                                error!("Prefetch failed for {}: {}", path, error);
-                            }
-
-                            let _ = inflight_sender.send(true);
-
-                            if let Ok(mut map) = inflight_thumbnail_generation_map.lock() {
-                                map.remove(&cache_path);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        error!("Failed to get cache path for {}: {}", path, error);
-                    }
+    for _ in 0..workers {
+        let app = app_handle.clone();
+        thumbnail_pool.spawn(move || {
+            let cache = app.state::<CacheManager>();
+            while let Some(path) = cache.thumbnail_jobs.next_prefetch() {
+                if let Err(error) = prefetch_one(&cache, &path) {
+                    error!("Prefetch failed for {}: {}", path, error);
                 }
-            });
+            }
         });
-    });
+    }
 
     Ok(())
+}
+
+fn prefetch_one(cache: &CacheManager, path: &str) -> Result<(), String> {
+    use crate::core::cache::{generator::generate_thumbnail_prefetch, thumbnail_jobs::Request};
+
+    let cache_path = cache.get_cache_path(path, CacheType::Thumbnail)?;
+    let Request::Start(_job) = cache.thumbnail_jobs.request(&cache_path)? else {
+        return Ok(());
+    };
+
+    if cache_path.exists() {
+        return Ok(());
+    }
+    generate_thumbnail_prefetch(path, &cache_path, cache.raw_prefetch_limiter())
+        .map_err(|error| error.to_string())
 }
