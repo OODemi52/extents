@@ -91,6 +91,8 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     overscan: 5,
   });
 
+  const items = virtualizer.getVirtualItems();
+
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.defaultPrevented) {
@@ -147,9 +149,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     if (!range) return;
 
     // An offscreen active option must not extend the prefetch window.
-    const mounted = new Set(
-      virtualizer.getVirtualItems().map((item) => item.index),
-    );
+    const mounted = new Set(items.map((item) => item.index));
     const buffer = PREFETCH_ITEM_BUFFER + virtualizer.options.overscan;
     const startIndex = Math.max(0, range.startIndex - buffer);
     const endIndex = Math.min(
@@ -178,7 +178,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [filteredFiles, virtualizer, prefetchThumbnails]);
+  }, [filteredFiles, items, prefetchThumbnails, virtualizer]);
 
   useLayoutEffect(() => {
     const element = filmstripRef.current;
@@ -220,7 +220,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
           position: "relative",
         }}
       >
-        {virtualizer.getVirtualItems().map((virtualItem) => {
+        {items.map((virtualItem) => {
           const file = filteredFiles[virtualItem.index];
 
           return (

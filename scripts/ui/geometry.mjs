@@ -87,6 +87,28 @@ await withEditor(async (page) => {
       ]);
   });
   await resize(1280, 800);
+  await visible(strip, "A.png");
+  await page.waitForFunction(() => window.ui.prefetches.length > 0);
+  await strip.evaluate((el) => {
+    window.ui.prefetches.length = 0;
+    el.scrollLeft = el.scrollWidth / 2;
+  });
+  await page.waitForFunction(() => window.ui.prefetches.length > 0);
+  const batch = await page.evaluate(() => window.ui.prefetches[0]);
+  const mounted = await strip
+    .getByRole("option")
+    .evaluateAll((items) =>
+      items.map((item) => item.getAttribute("aria-label")),
+    );
+
+  // The selected first photo stays mounted. Only warm the 30 neighbors
+  // on either side of the new range, even after a long scroll.
+  assert.equal(new Set(batch).size, 60);
+  assert.ok(batch.every((path) => !mounted.includes(path)));
+  console.log(
+    "PASS filmstrip prefetch follows the visible range after a long scroll",
+  );
+
   await button("Grid view").click();
   await grid.press("Home");
   await visible(grid, "A.png");

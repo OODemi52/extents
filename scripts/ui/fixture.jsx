@@ -67,6 +67,7 @@ const requestClose = () =>
 
 window.isTauri = true;
 window.ui = {
+  prefetches: [],
   windowCalls,
   requestClose,
   recoveredDraft,
@@ -166,6 +167,7 @@ window.__TAURI_INTERNALS__ = {
     if (cmd.includes("fullscreen")) return false;
     if (cmd.includes("cache_size")) return 0;
     if (cmd.includes("listen")) return 1;
+    if (cmd === "prefetch_thumbnails") window.ui.prefetches.push(args.paths);
     if (cmd === "load_image") return ++sequence;
     return null;
   },
