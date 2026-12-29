@@ -14,8 +14,17 @@ await withEditor(async (page) => {
       if (cmd === "prepare_preview")
         return { path: args.path, width: 960, height: 640 };
       const result = await invoke(cmd, args);
-      if (cmd === "load_image")
-        state.source = { path: args.path, requestId: result };
+      if (cmd === "load_image") {
+        state.source = { ...args, requestId: result };
+        state.textures = [];
+      }
+      if (cmd === "swap_requested_texture" || cmd === "start_full_image_load")
+        state.textures?.push([cmd, args.requestId]);
+      if (state.busy && cmd === "start_full_image_load") {
+        await new Promise((resolve) => {
+          state.finishLoad = resolve;
+        });
+      }
       if (cmd === "suspend_renderer_presentation") state.suspended = true;
       if (
         cmd === "set_frame_opening" ||
@@ -111,8 +120,50 @@ await withEditor(async (page) => {
     await page.waitForFunction(() => !!window.viewport.release);
     await resize(1100);
   };
-  await page.evaluate(() => window.ui.select(1));
+  await ready("A.png");
+  await page.evaluate(() =>
+    window.ui.transform.getState().setTransform({
+      scale: 3,
+      offsetX: 0.25,
+      offsetY: -0.3,
+    }),
+  );
+  await frames();
+  await page.evaluate(() => {
+    window.viewport.busy = true;
+    window.ui.select(1);
+  });
+  await page.waitForFunction(
+    () =>
+      window.viewport.finishLoad &&
+      window.viewport.textures.some(
+        ([cmd]) => cmd === "swap_requested_texture",
+      ),
+  );
+  await page.evaluate(() => window.viewport.finishLoad());
   await ready("B.png");
+  await page.waitForFunction(
+    () =>
+      window.viewport.log.filter(
+        (v) => v.cmd === "resume_renderer_presentation" && v.path === "B.png",
+      ).length >= 8,
+  );
+  const { source, textures, log } = await page.evaluate(() => window.viewport);
+  assert.equal(source.fitScale, 0.97);
+  const firstB = log.find((v) => v.path === "B.png");
+  assert.equal(firstB.manual, false);
+  assert.deepEqual(source.frame, firstB.frame);
+  for (const kind of ["swap_requested_texture", "start_full_image_load"]) {
+    assert.ok(
+      textures.some(([cmd, id]) => cmd === kind && id === source.requestId),
+    );
+  }
+  await page.evaluate(() => (window.viewport.busy = false));
+  await frames();
+  await verify(0.97);
+  console.log(
+    "PASS a selection reserves Fit before its first busy resume and both textures",
+  );
   await resize(1280);
   await page.evaluate(() => window.ui.transform.getState().setMode("manual"));
   await frames();
@@ -197,6 +248,13 @@ await withEditor(async (page) => {
 
   await queueResize();
   await preview.press("Control+0");
+  await page.evaluate(() =>
+    window.ui.settings.getState().setFrameMaterial("solid"),
+  );
+  await frames();
+  await page.evaluate(() =>
+    window.ui.settings.getState().setFrameMaterial("frost"),
+  );
   await frames();
   await release();
   await verify(0.97);

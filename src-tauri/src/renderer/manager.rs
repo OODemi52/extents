@@ -91,16 +91,14 @@ impl RendererManager {
         &mut self,
         path: &str,
         sidecar: Option<&Sidecar>,
-        viewport_x: f32,
-        viewport_y: f32,
-        viewport_width: f32,
-        viewport_height: f32,
+        frame: PresentationFrame,
+        viewport: Viewport,
+        fit_scale: f32,
     ) -> Result<u64, String> {
         let Some(renderer) = self.renderer.as_mut() else {
             return Err("Renderer not initialized".to_string());
         };
-        renderer.update_proxy_viewport(viewport_x, viewport_y, viewport_width, viewport_height);
-        Ok(renderer.begin_image_request(path, sidecar))
+        Ok(renderer.begin_image_request(path, sidecar, frame, viewport, fit_scale))
     }
 
     fn pending_renderer(&mut self, path: &str, request_id: u64) -> Result<&mut Renderer, String> {

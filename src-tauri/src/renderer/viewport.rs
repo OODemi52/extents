@@ -49,7 +49,7 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    pub(super) fn measured(x: f32, y: f32, width: f32, height: f32) -> Self {
+    pub(crate) fn measured(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self::new(
             x.round() as u32,
             y.round() as u32,

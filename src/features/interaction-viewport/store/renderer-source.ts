@@ -1,10 +1,11 @@
-import type { CommandArgs } from "@/types/commands";
+import type { CommandArgs, PresentationFrame } from "@/types/commands";
 
 import { create } from "zustand";
 
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { api } from "@/services/api";
 import { useImageTransformStore } from "@/store/transform-store";
+import { IMAGE_FIT_SCALE } from "@/types/image-transform";
 
 type Source = {
   path: string;
@@ -50,7 +51,7 @@ export function clearRendererSource() {
 
 export function selectRendererSource(
   path: string | null,
-  viewport: CommandArgs["update_viewport"],
+  viewport: CommandArgs["update_viewport"] & { frame: PresentationFrame },
   deferred: boolean,
 ) {
   if (!path) return clearRendererSource();
@@ -77,6 +78,8 @@ export function selectRendererSource(
       viewportY: viewport.y,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
+      frame: viewport.frame,
+      fitScale: IMAGE_FIT_SCALE,
     })
     .then((requestId) => {
       // A → B → A can have two outstanding receipts with the same path.

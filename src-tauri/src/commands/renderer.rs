@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
-use crate::renderer::PresentationFrame;
+use crate::renderer::{PresentationFrame, Viewport};
 use crate::renderer::{
     DisplayScopeKind, FullImageInfo, InspectionSnapshot, RenderState, RendererManager,
 };
@@ -35,6 +35,8 @@ pub fn load_image(
     viewport_y: f32,
     viewport_width: f32,
     viewport_height: f32,
+    frame: PresentationFrame,
+    fit_scale: f32,
     state: State<AppState>,
 ) -> Result<u64, String> {
     info!("[CMD] Loading image from path: {}", path);
@@ -46,10 +48,9 @@ pub fn load_image(
     manager.load_image(
         &path,
         sidecar.as_ref(),
-        viewport_x,
-        viewport_y,
-        viewport_width,
-        viewport_height,
+        frame,
+        Viewport::measured(viewport_x, viewport_y, viewport_width, viewport_height),
+        fit_scale,
     )
 }
 

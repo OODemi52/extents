@@ -91,7 +91,21 @@ impl Renderer {
         Ok(renderer)
     }
 
-    pub fn begin_image_request(&mut self, path: &str, sidecar: Option<&Sidecar>) -> u64 {
+    pub fn begin_image_request(
+        &mut self,
+        path: &str,
+        sidecar: Option<&Sidecar>,
+        frame: PresentationFrame,
+        viewport: Viewport,
+        fit_scale: f32,
+    ) -> u64 {
+        // Either texture can arrive before the first successful presentation
+        // receipt. Give the new generation its own Fit before accepting pixels.
+        self.frame = Some(frame);
+        self.measured_viewport = viewport;
+        self.manual = false;
+        self.viewer.update_user_transform(fit_scale, 0.0, 0.0);
+        self.apply_layout();
         // Keep reusable allocations, but never present the previous photo while
         // the newly selected source is waiting for its first pixels.
         self.clear();

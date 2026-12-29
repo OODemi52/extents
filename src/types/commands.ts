@@ -51,6 +51,8 @@ export interface CommandArgs {
     viewportY: number;
     viewportWidth: number;
     viewportHeight: number;
+    frame: PresentationFrame;
+    fitScale: number;
   };
   start_full_image_load: { path: string; requestId: number };
   swap_requested_texture: {
