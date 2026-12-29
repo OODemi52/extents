@@ -1,17 +1,17 @@
 //! Private JSON-lines transport for one retained image, independent of Tauri.
 
-use std::fs::Metadata;
 use std::io::{self, BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use extents_lib::core::editing::{EditRecipe, ProcessVersion};
+use extents_lib::core::sidecar::RetainedPhoto;
 use extents_lib::renderer::offscreen::OffscreenImage;
 use extents_lib::renderer::output::RenderSettings;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{load_source_sidecar, render_to_file, validate_output_path};
+use super::{render_to_file, validate_output_path};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
@@ -34,40 +34,14 @@ struct RenderRequest {
     settings: RenderSettings,
 }
 
-fn source_unchanged(source: &Path, initial: &Metadata) -> Result<()> {
-    let current = std::fs::metadata(source).context("cannot inspect source image")?;
-    ensure!(
-        current.is_file()
-            && current.len() == initial.len()
-            && current.modified().ok() == initial.modified().ok(),
-        "source image changed; reopen it before rendering"
-    );
-    Ok(())
-}
-
 pub(super) fn run(source: PathBuf) -> Result<()> {
-    let initial = std::fs::metadata(&source).context("cannot inspect source image")?;
-    ensure!(initial.is_file(), "source must be an image file");
+    let photo = RetainedPhoto::open(source.to_str().context("source path must be valid UTF-8")?)?;
     let mut image = None;
-    let mut decoded_source = None;
     let mut render_index = 0u64;
     serve(io::stdin().lock(), io::stdout().lock(), |request| {
-        source_unchanged(&source, &initial)?;
         validate_output_path(&request.output)?;
         request.settings.validate()?;
-        let mut sidecar = match load_source_sidecar(&source) {
-            Ok(sidecar) => sidecar,
-            Err(error) => return Err(error),
-        };
-        let digest = &sidecar.revision().context("missing photo revision")?.source;
-        if let Some(previous) = &decoded_source {
-            ensure!(
-                previous == digest,
-                "source image changed; reopen it before rendering"
-            );
-        } else {
-            decoded_source = Some(digest.clone());
-        }
+        let mut sidecar = photo.read_edits()?;
         if let Some(recipe) = request.recipe {
             if let Err(error) = sidecar.set_recipe(recipe) {
                 return Err(error);
@@ -91,7 +65,7 @@ pub(super) fn run(source: PathBuf) -> Result<()> {
             &request.settings,
             &request.output,
         )?;
-        source_unchanged(&source, &initial)?;
+        photo.check()?;
         render_index += 1;
         result["worker"] = json!({
             "processId": std::process::id(), "sourceLoads": 1,
@@ -159,6 +133,8 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::ensure;
+    use std::path::Path;
 
     #[test]
     fn malformed_and_failed_requests_do_not_poison_the_worker() -> Result<()> {
@@ -230,10 +206,16 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("extents-worker-source-{}", std::process::id()));
         std::fs::write(&path, b"initial")?;
-        let initial = std::fs::metadata(&path)?;
-        source_unchanged(&path, &initial)?;
-        std::fs::write(&path, b"replaced source")?;
-        assert!(source_unchanged(&path, &initial).is_err());
+        let photo = RetainedPhoto::open(path.to_str().unwrap())?;
+        photo.check()?;
+        let mtime = std::fs::metadata(&path)?.modified()?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&path, b"changed")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(mtime)?;
+        assert!(photo.read_edits().is_err());
         std::fs::remove_file(path)?;
         Ok(())
     }

@@ -2,7 +2,9 @@ use crate::core::editing::{EditRecipe, ProcessVersion};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
+mod retained;
 mod storage;
+pub use retained::RetainedPhoto;
 use std::io;
 use std::path::{Path, PathBuf};
 use storage::{document, fingerprint, publish};
@@ -236,8 +238,11 @@ pub fn sidecar_path_for_image(path: &str) -> Result<PathBuf, SidecarError> {
 }
 
 pub fn load_sidecar(path: &str) -> Result<Sidecar, SidecarError> {
+    load_for_source(path, fingerprint(Path::new(path))?)
+}
+
+fn load_for_source(path: &str, source: String) -> Result<Sidecar, SidecarError> {
     let file = sidecar_path_for_image(path)?;
-    let source = fingerprint(Path::new(path))?;
     let bytes = document(&file)?;
     let mut sidecar = if let Some(data) = &bytes {
         let sidecar: Sidecar =
