@@ -1,5 +1,6 @@
 // The actual shell and stores run in Chrome. Only the Tauri bridge is a fixture.
 // No OS files, network access, image codecs or GPU calls are used.
+import { recoveredDraft, keepDraft } from "../../src/features/sidecar/draft";
 import capability from "../../src-tauri/capabilities/default.json";
 import { useImageStore as album } from "@/store/image-store";
 import { useLayoutStore as layout } from "@/store/layout-store";
@@ -68,6 +69,11 @@ window.isTauri = true;
 window.ui = {
   windowCalls,
   requestClose,
+  recoveredDraft,
+  keepDraft,
+  previousExposure(path, ev) {
+    disk.get(path).previous_exposure = ev;
+  },
   state,
   flush: flushSidecar,
   select: (i) => album.getState().selectSingleByIndex(i),

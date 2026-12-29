@@ -9,6 +9,7 @@ export function SaveNotice() {
   const loadError = edits((s) => s.loadError);
   const saving = edits((s) => s.saving);
   const path = edits((s) => s.imagePath);
+
   if (!saveError && !loadError) return null;
 
   return (
@@ -30,6 +31,7 @@ function Recovery({
   saving: boolean;
   path: string | null;
 }) {
+  const recipe = edits((s) => s.sidecar?.recipe);
   const [confirm, setConfirm] = useState(false);
   const [showDraft, setShowDraft] = useState(false);
 
@@ -39,6 +41,7 @@ function Recovery({
     if (!path || now.imagePath !== path || now.saving) return;
     if (!confirm) {
       setConfirm(true);
+
       return;
     }
     forgetDraft(path);
@@ -68,7 +71,7 @@ function Recovery({
           readOnly
           aria-label="Unsaved recipe"
           className="my-2 h-40 w-full rounded bg-black/30 p-2 font-mono text-xs"
-          value={JSON.stringify(edits.getState().sidecar?.recipe, null, 2)}
+          value={JSON.stringify(recipe, null, 2)}
           onFocus={(e) => e.target.select()}
         />
       )}

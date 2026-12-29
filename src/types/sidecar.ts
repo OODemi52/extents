@@ -1,12 +1,15 @@
-export type WhiteBalancePreset =
-  | "as_shot"
-  | "auto"
-  | "daylight"
-  | "cloudy"
-  | "shade"
-  | "tungsten"
-  | "fluorescent"
-  | "flash";
+export const WHITE_BALANCE_PRESETS = [
+  "as_shot",
+  "auto",
+  "daylight",
+  "cloudy",
+  "shade",
+  "tungsten",
+  "fluorescent",
+  "flash",
+] as const;
+
+export type WhiteBalancePreset = (typeof WHITE_BALANCE_PRESETS)[number];
 
 export type WhiteBalance =
   | { mode: WhiteBalancePreset }
@@ -41,6 +44,7 @@ export type EditRevision = { source: string; document: string | null };
 
 export type Sidecar = {
   revision: EditRevision;
+  previous_exposure?: number;
   version: number;
   process_version: number;
   updated_at: string;

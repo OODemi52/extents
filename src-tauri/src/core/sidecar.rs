@@ -2,6 +2,7 @@ use crate::core::editing::{EditRecipe, ProcessVersion};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
+mod legacy;
 mod retained;
 mod storage;
 pub use retained::RetainedPhoto;

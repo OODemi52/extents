@@ -1,4 +1,8 @@
-import type { Sidecar } from "@/types/sidecar";
+import type { AdjustmentField, EditRecipe, Sidecar } from "@/types/sidecar";
+
+import { validDraftRecipe } from "./valid-draft";
+
+import { DEFAULT_EDIT_RECIPE } from "@/types/sidecar";
 
 // Only a recipe and its starting revision are kept locally, never photo bytes.
 // A failed recovery must not prevent a normal disk read or a later retry.
@@ -23,20 +27,41 @@ export function forgetDraft(path: string) {
   }
 }
 
+// A save can finish before the webview receives its receipt. Rust can emit
+// the same fields in a different order from the JavaScript draft.
+function sameRecipe(a: EditRecipe, b: EditRecipe) {
+  const fields = Object.keys(DEFAULT_EDIT_RECIPE) as AdjustmentField[];
+
+  if (!fields.every((key) => a[key] === b[key])) return false;
+  const left = a.white_balance;
+  const right = b.white_balance;
+
+  if (left?.mode === "custom" && right?.mode === "custom")
+    return left.kelvin === right.kelvin && left.tint === right.tint;
+
+  return left?.mode === right?.mode && left?.mode !== "custom";
+}
+
 export function recoveredDraft(path: string, saved: Sidecar): Sidecar | null {
   try {
     const raw = localStorage.getItem(prefix + path);
+
     if (!raw) return null;
     const draft = JSON.parse(raw);
+
     if (
       !draft?.revision?.source ||
       draft.revision.source !== saved.revision.source ||
-      !draft.recipe ||
-      typeof draft.recipe !== "object"
+      !(
+        draft.revision.document === null ||
+        typeof draft.revision.document === "string"
+      ) ||
+      !validDraftRecipe(draft.recipe)
     )
       return null;
-    if (JSON.stringify(draft.recipe) === JSON.stringify(saved.recipe)) {
+    if (sameRecipe(draft.recipe, saved.recipe)) {
       forgetDraft(path);
+
       return null;
     }
 

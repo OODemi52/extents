@@ -6,10 +6,23 @@ use crate::core::sidecar::{
 use crate::renderer::RendererManager;
 use tauri::State;
 
+// The import offer belongs to the desktop. It is never written to disk.
+#[derive(serde::Serialize)]
+pub struct DesktopEdit {
+    #[serde(flatten)]
+    document: Sidecar,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_exposure: Option<f32>,
+}
+
 #[tauri::command]
-pub async fn load_sidecar(path: String) -> Result<Sidecar, String> {
+pub async fn load_sidecar(path: String) -> Result<DesktopEdit, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        load_sidecar_document(&path).map_err(|e| e.to_string())
+        let document = load_sidecar_document(&path).map_err(|e| e.to_string())?;
+        Ok(DesktopEdit {
+            previous_exposure: document.legacy_exposure(),
+            document,
+        })
     })
     .await
     .map_err(|e| e.to_string())?

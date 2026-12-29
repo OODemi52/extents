@@ -3,6 +3,7 @@ import { SunDimIcon, PaletteIcon } from "@phosphor-icons/react";
 
 import { WhiteBalanceControls } from "./white-balance-controls";
 
+import { LegacyExposure } from "@/features/sidecar/legacy-exposure";
 import { CenteredSlider } from "@/components/ui/sliders/center-slider";
 import {
   COLOR_CONTROLS,
@@ -44,6 +45,9 @@ export const BasicAdjustmentsPanel = ({
       className="adjustments"
       inert={!ready}
     >
+      {ready && (
+        <LegacyExposure apply={(ev) => setAdjustment("exposure_ev", ev)} />
+      )}
       <Accordion
         {...EDIT_PANEL_ACCORDION_PROPS}
         defaultExpandedKeys={["basic-adjustments", "color"]}

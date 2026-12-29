@@ -92,6 +92,12 @@ await withEditor(async (page) => {
       .exposure_ev,
     0.75,
   );
+  await edit(1.5);
+  assert.equal(
+    JSON.parse(await page.getByLabel("Unsaved recipe").inputValue())
+      .exposure_ev,
+    1.5,
+  );
   await page.getByText("Discard draft…").click();
   await page.getByText("Confirm discard").click();
   await page.waitForFunction(() => window.ui.state().ev === -2);
