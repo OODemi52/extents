@@ -121,6 +121,7 @@ await withEditor(async (page) => {
     await resize(1100);
   };
   await ready("A.png");
+  await resize(1280);
   await page.evaluate(() =>
     window.ui.transform.getState().setTransform({
       scale: 3,
@@ -129,9 +130,18 @@ await withEditor(async (page) => {
     }),
   );
   await frames();
-  await page.evaluate(() => {
-    window.viewport.busy = true;
-    window.ui.select(1);
+  await preview.evaluate((element) => {
+    const before = element.getBoundingClientRect().width;
+    // Select B in the same delivery as A's panel reflow, before the next
+    // animation frame. The selection receipt can beat that scheduled frame.
+    const observer = new ResizeObserver(() => {
+      if (element.getBoundingClientRect().width === before) return;
+      observer.disconnect();
+      window.viewport.busy = true;
+      window.ui.select(1);
+    });
+    observer.observe(element);
+    document.querySelector('button[aria-label="Adjustments"]').click();
   });
   await page.waitForFunction(
     () =>
@@ -152,6 +162,8 @@ await withEditor(async (page) => {
   assert.equal(source.fitScale, 0.97);
   const firstB = log.find((v) => v.path === "B.png");
   assert.equal(firstB.manual, false);
+  assert.equal(source.viewportWidth, 944);
+  assert.equal(firstB.width, source.viewportWidth);
   assert.deepEqual(source.frame, firstB.frame);
   for (const kind of ["swap_requested_texture", "start_full_image_load"]) {
     assert.ok(
@@ -164,7 +176,8 @@ await withEditor(async (page) => {
   console.log(
     "PASS a selection reserves Fit before its first busy resume and both textures",
   );
-  await resize(1280);
+  await button("Adjustments").click();
+  await frames();
   await page.evaluate(() => window.ui.transform.getState().setMode("manual"));
   await frames();
   const lastTransform = () =>

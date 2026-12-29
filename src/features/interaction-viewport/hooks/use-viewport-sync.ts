@@ -487,8 +487,12 @@ export function useViewportSync(
     if (!isActive || !isViewportReady) return;
     const viewport = measure();
 
-    if (viewport && sourcePath !== imagePath)
+    if (viewport && sourcePath !== imagePath) {
+      // A cached selection can resolve between the panel's ResizeObserver
+      // delivery and its next frame. Resume from the new owner's measurement.
+      lastMeasuredViewportRef.current = viewport;
       selectRendererSource(imagePath, viewport, isScrubbing);
+    }
   }, [isActive, isViewportReady, measure, imagePath, sourcePath, isScrubbing]);
 
   useEffect(() => {
