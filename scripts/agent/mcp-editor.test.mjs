@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rename,
   rm,
   writeFile,
@@ -429,13 +430,101 @@ test("an abort during source preflight does not dispatch a write", async (t) => 
   assert.equal(f.saves.length, 0);
 });
 
-for (const failure of ["PNG", "report"])
+for (const stage of ["save_started", "adapter preflight"])
+  test(`cancelling at ${stage} preserves the last selected recipe and receipt`, async (t) => {
+    const f = await fixture(t);
+    const image = { image_id: f.imageId };
+    const first = await f.service.saveCandidate({
+      ...image,
+      preview_id: "000-baseline",
+      summary: "Keep baseline",
+    });
+    const directory = first.info.artifacts_directory;
+    const candidate = await f.service.renderCandidate({
+      ...image,
+      recipe: { ...neutral, shadows: 50 },
+      reason: "Lift shadows",
+    });
+    const files = async () =>
+      Promise.all(
+        ["selected-recipe.json", "result.json", "review.html"].map((name) =>
+          readFile(join(directory, name), "utf8"),
+        ),
+      );
+    const before = await files();
+    const ctl = new AbortController();
+    if (stage === "save_started") {
+      const log = f.service.log.bind(f.service);
+      f.service.log = async (record, event) => {
+        await log(record, event);
+        if (event.type === "save_started") ctl.abort(new Error("Cancelled"));
+      };
+    } else {
+      f.editors[0].save = async (_preview, signal) => {
+        ctl.abort(new Error("Cancelled"));
+        signal.throwIfAborted();
+      };
+    }
+    await assert.rejects(
+      f.service.saveCandidate(
+        {
+          ...image,
+          preview_id: candidate.preview.id,
+          summary: "Try candidate",
+        },
+        ctl.signal,
+      ),
+      /Cancelled/,
+    );
+    assert.equal(f.saves.length, 1);
+    const inspected = await f.service.inspectImage(image);
+    assert.equal(inspected.info.selected_preview_id, "000-baseline");
+    assert.equal(inspected.info.last_save_confirmed, true);
+    assert.deepEqual(inspected.info.last_confirmed_saved_recipe, neutral);
+    assert.deepEqual(await files(), before);
+    assert.equal(
+      (await readdir(directory)).some((file) => file.endsWith(".tmp")),
+      false,
+    );
+  });
+
+test("cancellation after dispatch still records a confirmed selection", async (t) => {
+  const f = await fixture(t);
+  const ctl = new AbortController();
+  const save = f.editors[0].save;
+  f.editors[0].save = async (preview) => {
+    const receipt = await save(preview);
+    ctl.abort(new Error("Cancelled after dispatch"));
+    return receipt;
+  };
+  const candidate = await f.service.renderCandidate({
+    image_id: f.imageId,
+    recipe: { ...neutral, shadows: 50 },
+    reason: "Lift shadows",
+  });
+  const { info } = await f.service.saveCandidate(
+    { image_id: f.imageId, preview_id: candidate.preview.id, summary: "Save" },
+    ctl.signal,
+  );
+  assert.equal(f.saves.length, 1);
+  assert.equal(info.last_save_confirmed, true);
+  assert.equal(info.selected_preview_id, candidate.preview.id);
+  const selected = join(info.artifacts_directory, "selected-recipe.json");
+  assert.deepEqual(
+    JSON.parse(await readFile(selected)),
+    candidate.preview.recipe,
+  );
+});
+
+for (const failure of ["PNG", "report", "selection"])
   test(
     "a missing " + failure + " cannot mask a confirmed MCP write",
     async (t) => {
       const f = await fixture(t);
       const { directory, previews } = f.service.current.record;
       if (failure === "PNG") await rm(previews[0].path);
+      else if (failure === "selection")
+        await mkdir(join(directory, "selected-recipe.json"));
       else {
         await rename(
           join(directory, "result.json"),
@@ -453,5 +542,9 @@ for (const failure of ["PNG", "report"])
       assert.ok(response.structuredContent.warnings.length);
       assert.equal(f.saves.length, 1);
       if (failure === "PNG") assert.equal(response.content.length, 1);
+      assert.equal(
+        (await readdir(directory)).some((file) => file.endsWith(".tmp")),
+        false,
+      );
     },
   );

@@ -153,6 +153,79 @@ test("OpenAI requests return tool-result images and continue private items witho
   }
 });
 
+test("candidate errors keep native paths and diagnostics in the local event log", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "extents-private-render-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "private-session.CR3");
+  const failure = `failed to parse sidecar ${source}.exts: local diagnostic`;
+  const requests = [];
+  const model = new OpenAIModel({
+    model: "fixture",
+    apiKey: "fixture",
+    async fetchImpl(_url, request) {
+      requests.push(JSON.parse(request.body));
+      const first = requests.length === 1;
+      const call = {
+        type: "function_call",
+        call_id: `call-${requests.length}`,
+        name: first ? "render_candidate" : "finish",
+        arguments: JSON.stringify(
+          first
+            ? { recipe: { ...neutral, shadows: 10 }, reason: "Lift shadows." }
+            : { preview_id: "000-baseline", summary: "Keep baseline." },
+        ),
+      };
+      return {
+        ok: true,
+        json: async () => ({ status: "completed", output: [call] }),
+      };
+    },
+  });
+  const result = await runAgent(
+    {
+      source,
+      directory: join(root, "run"),
+      instruction: "Lift shadows.",
+      maxSteps: 2,
+      save: false,
+    },
+    {
+      model,
+      createEditor({ directory }) {
+        return {
+          async initialize() {},
+          async assertSourceUnchanged() {},
+          async render({ id }) {
+            if (id !== "000-baseline") throw new Error(failure);
+            const path = join(directory, `${id}.png`);
+            await writeFile(path, tinyPng);
+            return { id, path, recipe: neutral, width: 1, height: 1 };
+          },
+        };
+      },
+    },
+  );
+  assert.equal(result.status, "completed");
+  assert.equal(result.saved, false);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /private-session|local diagnostic/,
+  );
+  const reply = JSON.parse(requests[1].input.at(-1).output[0].text);
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /render/i);
+  const log = await readFile(join(result.directory, "events.jsonl"), "utf8");
+  const events = log
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(
+    events.find((e) => e.type === "tool_result").localError,
+    failure,
+  );
+});
+
 test("missing model and credentials are configuration errors before requesting the API", () => {
   assert.throws(
     () => new OpenAIModel({ model: "", apiKey: "fixture" }),

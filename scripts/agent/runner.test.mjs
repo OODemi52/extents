@@ -39,6 +39,8 @@ async function fixture(t, script = [], overrides = {}) {
     directory: join(root, "run"),
     instruction: "Open the shadows, retaining the sky.",
     model: "fixture-model",
+    // Keep the write path enabled for the cancellation and receipt tests.
+    save: true,
   };
   const dependencies = {
     model: {
@@ -125,6 +127,25 @@ test("preparation renders the saved baseline without calling a model or saving e
   assert.equal(result.steps, 0);
   assert.equal(f.rendered.length, 1);
   assert.equal(f.saved.length, 0);
+});
+
+test("a default run keeps the proposed edit for review without writing a sidecar", async (t) => {
+  const proposal = { ...neutral, shadows: 25 };
+  const f = await fixture(t, [render(proposal), finish("001-candidate")]);
+  delete f.options.save;
+  const result = await runAgent(f.options, f.dependencies);
+  assert.equal(result.status, "completed");
+  assert.equal(result.saved, false);
+  assert.equal(f.saved.length, 0);
+  assert.equal(result.selectedPreviewId, "001-candidate");
+  assert.deepEqual(
+    JSON.parse(await readFile(join(result.directory, "selected-recipe.json"))),
+    proposal,
+  );
+  assert.match(
+    await readFile(join(result.directory, "review.html"), "utf8"),
+    /001-candidate.png/,
+  );
 });
 
 test("a completed no-save run retains its selected recipe locally", async (t) => {
@@ -317,6 +338,19 @@ test("invalid runner configuration and existing output directories fail before e
     runAgent({ ...f.options, prepareOnly: true }, f.dependencies),
     { code: "EEXIST" },
   );
+});
+
+test("CLI saves require --save and reject conflicting write instructions", () => {
+  const args = ["photo.CR3", "--instruction", "Lift shadows"];
+  assert.equal(parseArguments(args).save, false);
+  assert.equal(parseArguments([...args, "--no-save"]).save, false);
+  assert.equal(parseArguments([...args, "--save"]).save, true);
+  for (const flags of [
+    ["--save", "--no-save"],
+    ["--no-save", "--save"],
+    ["--save", "--save"],
+  ])
+    assert.throws(() => parseArguments([...args, ...flags]), /--save/);
 });
 
 test("CLI flags are explicit and reject accidental or unknown options", () => {

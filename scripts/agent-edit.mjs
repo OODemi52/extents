@@ -10,23 +10,25 @@ const USAGE = `Usage: node scripts/agent-edit.mjs <image> --instruction "photogr
 
   --model <id>            Vision/tool-capable OpenAI model (or EXTENTS_AGENT_MODEL)
   --prepare-only          Render the saved baseline; no model request or sidecar write
-  --no-save               Keep final edits in the run folder without changing the sidecar
+  --save                  Write the selected recipe to the photo's sidecar
+  --no-save               Keep the proposal in the run folder for review (default)
   --output-dir <new-dir>  New artifact directory (default: a private temporary directory)
   --max-steps <n>         Maximum model turns, 1..30 (default: 6)
   --max-long-edge <n>     Preview long edge, 1..4096 (default: 1600)
   --cli <executable>      Override the local extents-cli binary
   --one-shot              Reopen the source for each preview (comparison/fallback)
 
-Successful model runs save the selected recipe through Extents unless --no-save.
-The source image is never overwritten. Keep the image inactive in the desktop
-while saving externally; reselect it afterward to load the sidecar.
+Review the proposed edit in review.html and selected-recipe.json in the run folder.
+Only --save changes the sidecar. The original image is always preserved.
+Keep the image inactive in the desktop while saving externally. Reselect it
+afterward to load the sidecar.
 OPENAI_API_KEY is read from the environment, never from command arguments.
 The OpenAI adapter sends rendered previews and the instruction to the API.
 ${RAW_HIGHLIGHT_NOTE}
 `;
 
 export function parseArguments(argv) {
-  const options = {};
+  const options = { save: false };
   const seen = new Set();
   const valueFlags = new Map([
     ["--instruction", "instruction"],
@@ -42,8 +44,11 @@ export function parseArguments(argv) {
     if (arg.startsWith("-")) {
       if (seen.has(arg)) throw new Error(`Duplicate option: ${arg}`);
       seen.add(arg);
-      if (arg === "--no-save") options.save = false;
-      else if (arg === "--prepare-only") options.prepareOnly = true;
+      if (arg === "--save" || arg === "--no-save") {
+        if (seen.has("--save") && seen.has("--no-save"))
+          throw new Error("Choose either --save or --no-save");
+        options.save = arg === "--save";
+      } else if (arg === "--prepare-only") options.prepareOnly = true;
       else if (arg === "--one-shot") options.oneShot = true;
       else {
         const key = valueFlags.get(arg);

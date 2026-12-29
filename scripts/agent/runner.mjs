@@ -87,7 +87,7 @@ export const TOOLS = [
     name: "finish",
     strict: true,
     description:
-      "Select an already-rendered preview, including the baseline, as the final result. The runner handles preservation; no separate save call is needed.",
+      "Select an already-rendered preview, including the baseline, as the final result. The runner keeps the selection for review and handles any authorized save.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -148,10 +148,10 @@ export async function runAgent(options, dependencies = {}) {
     cli,
     maxLongEdge = 1600,
     maxSteps = 6,
-    save = true,
     prepareOnly = false,
     signal,
   } = options;
+  const save = options.save === true && !prepareOnly;
   textArgument(instruction, "instruction", 16_000);
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 30)
     throw new Error("maxSteps must be between 1 and 30");
@@ -224,7 +224,10 @@ export async function runAgent(options, dependencies = {}) {
       let event = {
         type: "start",
         instruction,
-        instructions: INSTRUCTIONS,
+        instructions: save
+          ? INSTRUCTIONS
+          : INSTRUCTIONS +
+            "\nThis run prepares a proposal for review. The photo's saved edits will stay unchanged.",
         tools: TOOLS,
         preview: baseline,
       };
@@ -245,6 +248,7 @@ export async function runAgent(options, dependencies = {}) {
         const call = response.calls[0];
         textArgument(call.id, "tool call id", 256);
         let reply;
+        let localError;
         try {
           const args =
             typeof call.arguments === "string"
@@ -255,9 +259,21 @@ export async function runAgent(options, dependencies = {}) {
             textArgument(args.reason, "reason", 2000);
             const recipe = validateRecipe(args.recipe);
             const id = String(step + 1).padStart(3, "0") + "-candidate";
-            const preview = await editor.render({ id, recipe });
-            result.previews.push(preview);
-            reply = { ok: true, ...previewInfo(preview), preview };
+            try {
+              const preview = await editor.render({ id, recipe });
+              result.previews.push(preview);
+              reply = { ok: true, ...previewInfo(preview), preview };
+            } catch (error) {
+              if (signal?.aborted) throw error;
+              // Native errors can include photo paths, filenames and stderr.
+              // Keep them in the local log, outside the next model request.
+              localError = error?.message ?? String(error);
+              reply = {
+                ok: false,
+                error:
+                  "Extents could not render this candidate. Try a different recipe or select an earlier preview.",
+              };
+            }
           } else if (call.name === "finish") {
             exactKeys(args, ["preview_id", "summary"]);
             textArgument(args.summary, "summary", 4000);
@@ -283,6 +299,7 @@ export async function runAgent(options, dependencies = {}) {
           type: "tool_result",
           callId: call.id,
           result: loggedReply,
+          localError,
         });
         event = {
           type: "tool_result",

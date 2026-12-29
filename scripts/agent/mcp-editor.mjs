@@ -3,7 +3,10 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  open,
   realpath,
+  rename,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -221,62 +224,80 @@ export class McpEditingService {
     return this.enqueue(async () => {
       const current = this.requireImage(imageId);
       text(summary, "summary", 4000);
-      const { record, editor } = current;
-      const preview = record.previews.find((p) => p.id === previewId);
+      const { record: previous, editor } = current;
+      const preview = previous.previews.find((p) => p.id === previewId);
       if (!preview)
         throw new Error("Select a preview rendered for this image handle");
       await editor.assertSourceUnchanged();
       signal?.throwIfAborted();
-      await writeFile(
-        join(record.directory, "selected-recipe.json"),
-        JSON.stringify(preview.recipe, null, 2) + "\n",
-      );
       const persist = this.options.save !== false;
-      if (persist) await this.log(record, { type: "save_started", previewId });
-      this.options.signal?.throwIfAborted();
-      signal?.throwIfAborted();
-      // This is the write boundary. Once the native command is running, wait
-      // for its receipt even if the requesting connection goes away.
-      record.selectedPreviewId = preview.id;
-      record.summary = summary;
-      record.saved = false;
+      // Stage both the recipe and the selection. The native adapter can still
+      // cancel during preflight, before it has dispatched a sidecar write.
+      const record = {
+        ...previous,
+        selectedPreviewId: preview.id,
+        summary,
+        saved: false,
+      };
       delete record.save;
       delete record.error;
       delete record.warnings;
+      const selected = join(record.directory, "selected-recipe.json");
+      const staged = join(record.directory, `.selection-${randomUUID()}.tmp`);
+      const file = await open(staged, "wx");
+      let failure;
       try {
-        if (persist) {
-          record.save = await editor.save(preview, signal);
-          record.saved = true;
-          record.lastSavedRecipe = preview.recipe;
-          if (record.save.warnings) record.warnings = [...record.save.warnings];
+        try {
+          await file.writeFile(JSON.stringify(preview.recipe, null, 2) + "\n");
+        } finally {
+          await file.close();
         }
-      } catch (error) {
-        if (error.sidecarWriteAttempted) record.saved = null;
-        record.status = signal?.aborted ? "cancelled" : "failed";
-        record.error = error.message;
-        await reportOutcome(record, "Event log", () =>
-          this.log(record, {
-            type: "save_failed",
-            previewId,
-            saved: record.saved,
-            error: error.message,
-          }),
+        if (persist)
+          await this.log(record, { type: "save_started", previewId });
+        try {
+          this.options.signal?.throwIfAborted();
+          signal?.throwIfAborted();
+          if (persist) {
+            record.save = await editor.save(preview, signal);
+            record.saved = true;
+            record.lastSavedRecipe = preview.recipe;
+            if (record.save.warnings)
+              record.warnings = [...record.save.warnings];
+          }
+          record.status = "completed";
+        } catch (error) {
+          const cancelled = signal?.aborted || this.options.signal?.aborted;
+          if (cancelled && !error.sidecarWriteAttempted) {
+            await this.log(previous, {
+              type: "save_cancelled",
+              previewId,
+              saved: false,
+            }).catch(() => {});
+            throw error;
+          }
+          if (error.sidecarWriteAttempted) record.saved = null;
+          record.status = cancelled ? "cancelled" : "failed";
+          record.error = error.message;
+          failure = error;
+        }
+        // A cancellation after dispatch cannot invalidate a native receipt.
+        await reportOutcome(record, "Selected recipe", () =>
+          rename(staged, selected),
         );
-        await reportOutcome(record, "Review files", () =>
-          this.artifacts(record),
-        );
-        throw error;
+        current.record = record;
+      } finally {
+        await rm(staged, { force: true }).catch(() => {});
       }
-      record.status = "completed";
       await reportOutcome(record, "Event log", () =>
         this.log(record, {
-          type: "selected",
+          type: failure ? "save_failed" : "selected",
           previewId,
           saved: record.saved,
-          summary,
+          ...(failure ? { error: record.error } : { summary }),
         }),
       );
       await reportOutcome(record, "Review files", () => this.artifacts(record));
+      if (failure) throw failure;
       return this.response(current, preview);
     }, signal);
   }
