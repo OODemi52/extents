@@ -4,7 +4,7 @@
 
 Extents is a GPU-accelerated, high-performance photo browser and RAW editor built with Rust, `wgpu`, React, and Tauri.
 
-![Extents application interface](public/ui-01.png)
+![Extents interface in an earlier release](public/ui-01.png)
 
 </div>
 
@@ -18,57 +18,34 @@ Extents is a GPU-accelerated, high-performance photo browser and RAW editor buil
 
 ## Current Capabilities
 
-- Browse folders using a thumbnail grid, filmstrip, and detail workspace.
-- Load raster images and supported Bayer RAW files (currently only Bayer 2x2 supported).
-- Develop images through a staged GPU processing graph.
-- Apply non-destructive exposure adjustments and an SDR output transform.
-- Pan, zoom, rate, and flag images.
-- Persist edit recipes in sidecar files.
-- Inspect source metadata, processing stages, textures, and timing information through the optional Inspector workspace.
-- Capture exposure-bracketed Inspector checkpoint sets for visual comparison.
+The [integration notes](docs/change-notes/ui-performance-overhaul.md) describe the changes since 0.4.4 and the limits of the local validation. The screenshot above and released downloads can differ from this branch.
+
+- Browse, search, rate and flag photographs in Grid, Detail and Inspector.
+- Adjust exposure, contrast, highlights, shadows, whites, blacks, white balance, saturation and vibrance.
+- Check the display histogram, waveform, RGB parade, vectorscope, CIE chromaticity and RGB cube.
+- Reopen edits from a file next to the photograph. `photo.CR3.exts` and `photo.jpg.exts` are independent. Keep the originals and the matching edit files together.
+- Render a preview or full-size 8-bit sRGB PNG from the [CLI](docs/experiments/agent-render-loop.md). The optional experimental agent tools share the editor's renderer.
 
 ## Processing Architecture
 
-The full-resolution display path is structured around a linear Rec. 2020 scene-referred GPU pipeline:
+The editor can show a camera preview first. Editing becomes available once the full photo and the loaded edit agree on the selected source. The GPU uses linear Rec.2020 with a D65 white point for shared adjustments.
 
 ```text
-File ingest
-  -> CPU decode
-  -> GPU source upload
-  -> Raw Development
-  -> Adjustments
-  -> Output transform
-  -> Presentation
+Bayer RAW   → normalization and clipping data → demosaic → white balance and
+              clipped-channel recovery → camera-to-working conversion
+RGB raster  → embedded profile conversion or sRGB interpretation
+Both        → scene adjustments → SDR output transform → presentation or PNG
 ```
 
-## RAW Development Progress
+RAW development supports one-plane, 2×2 RGB Bayer sources. The RAW view uses a photographic curve. Previously rendered raster images use direct SDR output. See the [workspace and renderer notes](docs/change-notes/ui-shell-exploration.md) for ownership, caching and transitions.
 
-- [x] Sensor normalization (black/white level calibration)
-- [ ] Bad pixel correction
-- [ ] Noise reduction
-- [ ] Highlight reconstruction
-- [x] Bayer demosaicing (currently only Bayer 2x2 supported; RCD + VNG-style smooth pass)
-- [x] White balance
-- [ ] Lens corrections (distortion, chromatic aberration, vignetting/shading)
-- [x] Camera → working color space conversion
-- [ ] Capture sharpening
+## Known limits
 
-## Current Focus
-
-Near-term development is centered on:
-
-- Reworking image loading, preview generation, cancellation, and resource scheduling.
-- Improving RAW color correctness, demosaicing, highlight handling, denoising, and capture sharpening.
-- Expanding the non-destructive adjustment set.
-- Building a shared offscreen rendering path for export and inspection captures.
-- Adding automated tests, profiling, and visual regression coverage.
-
-## Known Issues
-
-- RAW support is currently limited to supported one-plane, 2x2 RGB Bayer sources.
-- RAW color rendering and highlight handling are still experimental.
-- Exposure is the only fully connected user adjustment.
-- Export controls have not yet been implemented.
+- Camera-rendered previews can differ from the developed result. They do not represent current slider edits.
+- Highlight recovery can suppress false color. Fully clipped detail is lost. Noise reduction, capture sharpening and lens corrections remain future work.
+- The desktop has no finished export workflow. The CLI is useful for inspection. Processing and file formats may still change.
+- The working image stays at full resolution. Physical memory and GPU texture limits still matter.
+- Avoid simultaneous editing in the desktop and the external tools. A check against the saved file cannot see a manual edit that has yet to reach disk.
 
 ## Technology
 
@@ -78,14 +55,14 @@ Near-term development is centered on:
 - [Rawler](https://github.com/dnglab/dnglab) for RAW decoding
 - [React](https://react.dev/) and [Vite](https://vite.dev/) for the interface
 - [HeroUI](https://heroui.com/) and [Tailwind CSS](https://tailwindcss.com/) for UI components and styling
-- SQLite for image annotations, metadata, and Inspector checkpoints
+- SQLite for image annotations and metadata
 
 ## Getting Started
 
 ### Prerequisites
 
 - [Node.js](https://nodejs.org/) and npm
-- [Rust](https://rustup.rs/) and Cargo
+- [Rust](https://rustup.rs/) 1.89 or later and Cargo
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system
 
 ### Run Locally
@@ -93,7 +70,12 @@ Near-term development is centered on:
 ```sh
 git clone https://github.com/OODemi52/extents.git
 cd extents
-npm install
+npm ci
+# On macOS, generate the native icon before a standalone Cargo or dev build.
+if [ "$(uname -s)" = Darwin ]
+then
+  ./scripts/compile-macos-icon.sh
+fi
 npm run tauri dev
 ```
 
