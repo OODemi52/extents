@@ -2,14 +2,24 @@ use crate::core::editing::{EditRecipe, ProcessVersion};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
-use std::fs::{self, File};
-use std::io::{self, Write};
+mod storage;
+use std::io;
 use std::path::{Path, PathBuf};
+use storage::{document, fingerprint, publish};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 const SIDECAR_VERSION: u32 = 1;
 const SIDECAR_EXTENSION: &str = "exts";
+
+/// Snapshot of the actual source and sibling bytes seen by this editor.
+/// A missing document differs from an existing document with neutral controls.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditRevision {
+    pub source: String,
+    pub document: Option<String>,
+}
 
 /// Versioned app sidecar schema persisted next to an image file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +30,9 @@ pub struct Sidecar {
     app: SidecarAppInfo,
     source: SidecarSourceInfo,
     recipe: EditRecipe,
+    // Transport only. A file cannot assert its own revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<EditRevision>,
 }
 
 /// App metadata describing the build that wrote the sidecar file.
@@ -33,6 +46,8 @@ struct SidecarAppInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SidecarSourceInfo {
     path_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blake3: Option<String>,
 }
 
 /// Errors that can occur when loading or saving Extents sidecar files.
@@ -178,181 +193,102 @@ impl Sidecar {
             },
             source: SidecarSourceInfo {
                 path_hint: image_path.to_string(),
+                blake3: None,
             },
             recipe: recipe.clone(),
+            revision: None,
         })
     }
 
-    /// Returns a copy of this sidecar with save-managed metadata refreshed.
-    fn with_save_metadata(&self, image_path: &str) -> Result<Self, SidecarError> {
-        let updated_at = match current_timestamp() {
-            Ok(updated_at) => updated_at,
-            Err(error) => return Err(error),
-        };
+    pub fn revision(&self) -> Option<&EditRevision> {
+        self.revision.as_ref()
+    }
 
-        Ok(Self {
-            version: SIDECAR_VERSION,
-            process_version: self.process_version,
-            updated_at,
-            app: SidecarAppInfo {
-                name: env!("CARGO_PKG_NAME").to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-            },
-            source: SidecarSourceInfo {
-                path_hint: image_path.to_string(),
-            },
-            recipe: self.recipe.clone(),
-        })
+    pub fn belongs_to(&self, path: &str) -> bool {
+        self.source.path_hint == path
     }
 }
 
-/// Loads a sibling `.exts` sidecar file for an image path.
-///
-/// If no sidecar exists yet, this returns a default sidecar for the image.
+fn invalid(path: &Path, reason: &str) -> SidecarError {
+    SidecarError::InvalidDocument {
+        path: path.into(),
+        reason: reason.into(),
+    }
+}
+
+/// Keep the entire filename. A RAW and a JPEG with a shared stem are two photos.
+/// Never guess which photo should inherit an old experimental stem-only file.
+pub fn sidecar_path_for_image(path: &str) -> Result<PathBuf, SidecarError> {
+    let image = Path::new(path);
+    if image.file_name().is_none()
+        || image
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(SIDECAR_EXTENSION))
+    {
+        return Err(SidecarError::InvalidSourcePath {
+            path: path.into(),
+            reason: "expected an image file, not an edit file".into(),
+        });
+    }
+    let mut name = image.as_os_str().to_owned();
+    name.push(".exts");
+    Ok(PathBuf::from(name))
+}
+
 pub fn load_sidecar(path: &str) -> Result<Sidecar, SidecarError> {
-    let sidecar_path = match sidecar_path_for_image(path) {
-        Ok(sidecar_path) => sidecar_path,
-        Err(error) => return Err(error),
-    };
-
-    if !sidecar_path.exists() {
-        return Sidecar::from_recipe(path, &EditRecipe::default());
-    }
-
-    let sidecar_json = match fs::read_to_string(&sidecar_path) {
-        Ok(sidecar_json) => sidecar_json,
-        Err(source) => {
-            return Err(SidecarError::ReadFailed {
-                path: sidecar_path.clone(),
+    let file = sidecar_path_for_image(path)?;
+    let source = fingerprint(Path::new(path))?;
+    let bytes = document(&file)?;
+    let mut sidecar = if let Some(data) = &bytes {
+        let sidecar: Sidecar =
+            serde_json::from_slice(data).map_err(|source| SidecarError::ParseFailed {
+                path: file.clone(),
                 source,
-            });
+            })?;
+        if let Err(error) = sidecar.validate(path) {
+            return Err(error);
         }
-    };
-
-    let sidecar: Sidecar = match serde_json::from_str(&sidecar_json) {
-        Ok(sidecar) => sidecar,
-        Err(source) => {
-            return Err(SidecarError::ParseFailed {
-                path: sidecar_path,
-                source,
-            });
+        if sidecar.source.blake3.as_ref() != Some(&source) {
+            return Err(invalid(&file, "photo changed since these edits were saved. Keep the existing edit file and reopen the original photo."));
         }
+        sidecar
+    } else {
+        Sidecar::from_recipe(path, &EditRecipe::default())?
     };
-
-    if let Err(error) = sidecar.validate(path) {
-        return Err(error);
-    }
+    // A pair may be moved together. Never trust a serialized path as the write destination.
+    sidecar.source.path_hint = path.into();
+    sidecar.revision = Some(EditRevision {
+        source,
+        document: bytes.as_deref().map(storage::digest),
+    });
     Ok(sidecar)
 }
 
-/// Saves a sidecar document to a sibling `.exts` file using an atomic write.
-pub fn save_sidecar(path: &str, sidecar: &Sidecar) -> Result<(), SidecarError> {
-    if let Err(error) = sidecar.validate(path) {
-        return Err(error);
+/// Only the editor which read this exact revision can replace it. Every
+/// caller (desktop, CLI and agent) goes through the same conditional write.
+pub fn save_sidecar(path: &str, sidecar: &Sidecar) -> Result<EditRevision, SidecarError> {
+    sidecar.validate(path)?;
+    let file = sidecar_path_for_image(path)?;
+    if !sidecar.belongs_to(path) {
+        return Err(invalid(&file, "this edit belongs to a different photo"));
     }
-    let sidecar_path = match sidecar_path_for_image(path) {
-        Ok(sidecar_path) => sidecar_path,
-        Err(error) => return Err(error),
-    };
-
-    let temporary_path = match temporary_sidecar_path(&sidecar_path) {
-        Ok(temporary_path) => temporary_path,
-        Err(error) => return Err(error),
-    };
-
-    let sidecar = match sidecar.with_save_metadata(path) {
-        Ok(sidecar) => sidecar,
-        Err(error) => return Err(error),
-    };
-
-    let serialized = match serde_json::to_vec_pretty(&sidecar) {
-        Ok(serialized) => serialized,
-        Err(source) => {
-            return Err(SidecarError::SerializeFailed {
-                path: sidecar_path.clone(),
-                reason: source.to_string(),
-            });
-        }
-    };
-
-    let mut file = match File::create(&temporary_path) {
-        Ok(file) => file,
-        Err(source) => {
-            return Err(SidecarError::WriteFailed {
-                path: temporary_path.clone(),
-                source,
-            });
-        }
-    };
-
-    if let Err(source) = file.write_all(&serialized) {
-        return Err(SidecarError::WriteFailed {
-            path: temporary_path.clone(),
-            source,
-        });
-    }
-
-    if let Err(source) = file.flush() {
-        return Err(SidecarError::WriteFailed {
-            path: temporary_path.clone(),
-            source,
-        });
-    }
-
-    if let Err(source) = file.sync_all() {
-        return Err(SidecarError::WriteFailed {
-            path: temporary_path.clone(),
-            source,
-        });
-    }
-
-    if let Err(source) = fs::rename(&temporary_path, &sidecar_path) {
-        return Err(SidecarError::RenameFailed {
-            from: temporary_path,
-            to: sidecar_path,
-            source,
-        });
-    }
-
-    Ok(())
-}
-
-/// Derives the sibling `.exts` sidecar path for an image file.
-pub fn sidecar_path_for_image(path: &str) -> Result<PathBuf, SidecarError> {
-    if path.is_empty() {
-        return Err(SidecarError::InvalidSourcePath {
-            path: path.to_string(),
-            reason: "path must not be empty".to_string(),
-        });
-    }
-
-    let image_path = Path::new(path);
-
-    if image_path.file_name().is_none() {
-        return Err(SidecarError::InvalidSourcePath {
-            path: path.to_string(),
-            reason: "path must point to a file".to_string(),
-        });
-    }
-
-    Ok(image_path.with_extension(SIDECAR_EXTENSION))
-}
-
-/// Builds the hidden temporary path used for atomic sidecar writes.
-fn temporary_sidecar_path(sidecar_path: &Path) -> Result<PathBuf, SidecarError> {
-    let file_name = match sidecar_path.file_name() {
-        Some(file_name) => file_name,
-        None => {
-            return Err(SidecarError::InvalidSourcePath {
-                path: sidecar_path.display().to_string(),
-                reason: "sidecar path is missing a file name".to_string(),
-            });
-        }
-    };
-
-    let temporary_file_name = format!(".{}.tmp", file_name.to_string_lossy());
-
-    Ok(sidecar_path.with_file_name(temporary_file_name))
+    let expected = sidecar
+        .revision()
+        .ok_or_else(|| invalid(&file, "missing edit revision. Reopen the photo."))?;
+    let mut saved = Sidecar::from_recipe(path, &sidecar.recipe)?;
+    saved.process_version = sidecar.process_version;
+    saved.source.blake3 = Some(expected.source.clone());
+    saved.source.path_hint = Path::new(path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let bytes =
+        serde_json::to_vec_pretty(&saved).map_err(|error| SidecarError::SerializeFailed {
+            path: file.clone(),
+            reason: error.to_string(),
+        })?;
+    publish(Path::new(path), &file, expected, &bytes)
 }
 
 /// Returns the current UTC timestamp formatted as RFC 3339.

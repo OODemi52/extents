@@ -280,7 +280,7 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(self.0.join("source.png"));
-            let _ = std::fs::remove_file(self.0.join("source.exts"));
+            let _ = std::fs::remove_file(self.0.join("source.png.exts"));
             let _ = std::fs::remove_file(self.0.join("checkpoint.png"));
             let _ = std::fs::remove_dir(&self.0);
         }
@@ -310,7 +310,7 @@ mod tests {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         };
-        let sidecar = fixture.0.join("source.exts");
+        let sidecar = fixture.0.join("source.png.exts");
         match std::fs::write(&sidecar, b"existing sidecar must not be read or changed") {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),

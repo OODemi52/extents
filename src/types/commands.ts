@@ -135,6 +135,6 @@ export interface CommandReturn {
   get_cache_size: number;
   clear_cache: void;
   load_sidecar: Sidecar;
-  save_sidecar: void;
+  save_sidecar: Sidecar["revision"];
   sync_sidecar: void;
 }

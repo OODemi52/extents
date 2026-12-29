@@ -13,6 +13,7 @@ import test from "node:test";
 
 import { CliEditor, recipesEqual, validateRecipe } from "./cli-editor.mjs";
 
+const revision = { source: "source-bytes", document: null };
 const recipe = {
   exposure_ev: -0.5,
   contrast: 20,
@@ -31,7 +32,7 @@ async function fixture(t, withSidecar = false) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = await realpath(root);
   const source = join(directory, "source.CR3");
-  const sidecar = join(directory, "source.exts");
+  const sidecar = join(directory, "source.CR3.exts");
   await writeFile(source, "source bytes");
   if (withSidecar)
     await writeFile(sidecar, '{"original":"byte exact snapshot"}\n');
@@ -42,6 +43,7 @@ async function fixture(t, withSidecar = false) {
     maxLongEdge: 1200,
   });
   await editor.initialize();
+  editor.revision = revision;
   return { editor, source, sidecar, directory };
 }
 
@@ -58,7 +60,7 @@ test("expanded renderer decimals and short sidecar decimals compare at backend f
   assert.equal(recipesEqual(applied, { ...stored, vibrance: 0 }), false);
   f.editor.command = async () => {
     await writeFile(f.sidecar, JSON.stringify({ recipe: stored }));
-    return { saved: true, recipe: applied };
+    return { revision, saved: true, recipe: applied };
   };
   assert.equal((await f.editor.save({ recipe: applied })).saved, true);
 });
@@ -108,6 +110,7 @@ test("the CLI adapter passes absolute recipes as files, never shell interpolatio
     received = args;
     const path = args[args.indexOf("--output") + 1];
     return {
+      revision,
       output: { path, mimeType: "image/png" },
       render: { recipe, width: 1200, height: 800, colorSpace: "sRGB" },
     };
@@ -184,7 +187,7 @@ test("sidecar lookup follows the caller's source location, including a source sy
     cli: "unused",
   });
   await editor.initialize();
-  assert.equal(editor.sidecarPath, join(f.directory, "alias.exts"));
+  assert.equal(editor.sidecarPath, join(f.directory, "alias.CR3.exts"));
 });
 
 test("a save must confirm the exact recipe; uncertain writes are marked", async (t) => {
@@ -193,12 +196,14 @@ test("a save must confirm the exact recipe; uncertain writes are marked", async 
   f.editor.command = async (args) => {
     received = args;
     await writeFile(f.sidecar, JSON.stringify({ recipe }));
-    return { saved: true, recipe };
+    return { revision, saved: true, recipe };
   };
   assert.equal((await f.editor.save({ recipe })).saved, true);
   assert.deepEqual(received, [
     "save-recipe",
     f.source,
+    "--if-revision",
+    JSON.stringify(revision),
     "--recipe",
     join(f.directory, "save-001-recipe.json"),
   ]);
@@ -219,7 +224,7 @@ test("successive saves accept our own confirmed edits but still reject another w
   f.editor.command = async (args) => {
     const saved = JSON.parse(await readFile(args.at(-1), "utf8"));
     await writeFile(f.sidecar, JSON.stringify({ recipe: saved }));
-    return { saved: true, recipe: saved };
+    return { revision, saved: true, recipe: saved };
   };
   await f.editor.save({ recipe });
   const next = { ...recipe, contrast: -10 };

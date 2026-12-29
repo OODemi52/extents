@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use anyhow::{ensure, Context, Result};
 use extents_lib::core::editing::{EditRecipe, ProcessVersion, WhiteBalance};
-use extents_lib::core::sidecar::{load_sidecar, save_sidecar, sidecar_path_for_image, Sidecar};
+use extents_lib::core::sidecar::{
+    load_sidecar, save_sidecar, sidecar_path_for_image, EditRevision, Sidecar,
+};
 use extents_lib::renderer::offscreen::OffscreenImage;
 use extents_lib::renderer::output::{RenderSettings, RenderSize};
 
@@ -42,7 +44,7 @@ replacement, like --recipe. render.process_version overrides the saved version
 for one request. The worker exits on EOF and emits JSON to stdout.
 
 save-recipe requires --recipe, an adjustment or --process-version. It writes the
-image's sibling .exts sidecar atomically. It does not decode or render the
+image's sibling <filename>.<ext>.exts atomically. Pass --if-revision with the\nJSON revision returned by render to reject a stale selection. It does not decode or render the
 image, produce a PNG, or refresh an already-open desktop image. Prints the saved
 recipe and paths as JSON. Neither command opens a desktop window.";
 
@@ -57,6 +59,7 @@ struct RecipeArguments {
     recipe: Option<PathBuf>,
     exposure_ev: Option<f32>,
     adjustments: Vec<(String, f32)>,
+    expected: Option<EditRevision>,
     process_version: Option<ProcessVersion>,
     white_balance: Option<Option<WhiteBalance>>,
 }
@@ -94,6 +97,7 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
     let render = command == "render";
     let (mut source, mut output, mut recipe, mut exposure_ev) = (None, None, None, None);
     let mut adjustments = Vec::<(String, f32)>::new();
+    let mut expected = None;
     let mut process_version = None;
     let mut white_balance = None;
     let mut settings = RenderSettings::default();
@@ -119,6 +123,7 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
                     name,
                     "--output"
                         | "--recipe"
+                        | "--if-revision"
                         | "--process-version"
                         | "--white-balance"
                         | "--exposure-ev"
@@ -151,6 +156,16 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
                 "--recipe" => {
                     ensure!(recipe.is_none(), "duplicate --recipe");
                     recipe = Some(PathBuf::from(value));
+                }
+                "--if-revision" => {
+                    ensure!(
+                        !render && expected.is_none(),
+                        "--if-revision can be specified once on save-recipe"
+                    );
+                    expected = Some(
+                        serde_json::from_str(value.to_str().context("invalid revision")?)
+                            .context("invalid revision")?,
+                    );
                 }
                 "--process-version" => {
                     ensure!(process_version.is_none(), "duplicate --process-version");
@@ -247,6 +262,7 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
         recipe,
         exposure_ev,
         adjustments,
+        expected,
         process_version,
         white_balance,
     };
@@ -447,6 +463,7 @@ fn render_to_file(
         Err(error) => return Err(error.into()),
     };
     Ok(serde_json::json!({
+        "revision": sidecar.revision(),
         "render": rendered.metadata,
         "output": {"path": output, "mimeType": "image/png", "bytes": bytes.len()},
         "pngEncodeMs": png_encode_ms,
@@ -495,14 +512,27 @@ fn save_recipe(args: RecipeArguments) -> Result<serde_json::Value> {
         Ok(sidecar) => sidecar,
         Err(error) => return Err(error),
     };
-    if let Err(error) = save_sidecar(source_path, &sidecar) {
-        return Err(error.into());
+    if let Some(expected) = args.expected.as_ref() {
+        ensure!(
+            sidecar.revision() == Some(expected),
+            "photo or sidecar changed before save. Reopen the photo."
+        );
     }
+    // Resolve the reporting path before committing. Reporting cannot undo a write.
+    let parent = sidecar_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let destination = parent
+        .canonicalize()?
+        .join(sidecar_path.file_name().context("missing sidecar name")?);
+    let revision = save_sidecar(source_path, &sidecar)?;
     Ok(serde_json::json!({
         "source": {"path": source},
         "recipe": sidecar.recipe(),
         "processVersion": sidecar.process_version(),
-        "sidecar": {"path": match sidecar_path.canonicalize() {Ok(value) => value, Err(error) => return Err(error.into()),}},
+        "sidecar": {"path": destination},
+        "revision":revision,
         "saved": true,
     }))
 }
@@ -710,6 +740,116 @@ mod tests {
     }
 
     #[test]
+    fn same_stem_sources_and_legacy_files_remain_independent() -> Result<()> {
+        let folder = Fixture::new()?;
+        let raw = folder.0.join("Frame.ARW");
+        let jpg = folder.0.join("Frame.jpg");
+        let old = folder.0.join("Frame.exts");
+        std::fs::write(&raw, b"RAW")?;
+        std::fs::write(&jpg, b"JPG")?;
+        std::fs::write(&old, b"experimental metadata")?;
+        save(&raw, &["--exposure-ev", "1"])?;
+        assert_eq!(load_source_sidecar(&jpg)?.recipe().exposure_ev, 0.);
+        save(&jpg, &["--exposure-ev", "-2"])?;
+        assert_eq!(load_source_sidecar(&raw)?.recipe().exposure_ev, 1.);
+        assert_eq!(load_source_sidecar(&jpg)?.recipe().exposure_ev, -2.);
+        assert_eq!(std::fs::read(&old)?, b"experimental metadata");
+        assert_eq!(std::fs::read(&raw)?, b"RAW");
+        assert_eq!(std::fs::read(&jpg)?, b"JPG");
+        assert!(save_sidecar(jpg.to_str().unwrap(), &load_source_sidecar(&raw)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_editor_and_preflight_cannot_overwrite_a_newer_save() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"image")?;
+        for ev in ["1", "2"] {
+            let snapshot = load_source_sidecar(&photo)?;
+            let token = serde_json::to_string(&snapshot.revision())?;
+            let result = save(&photo, &["--exposure-ev", ev, "--if-revision", &token])?;
+            assert_eq!(
+                result["revision"],
+                serde_json::to_value(load_source_sidecar(&photo)?.revision())?
+            );
+            assert!(save_sidecar(photo.to_str().unwrap(), &snapshot).is_err());
+            assert!(save(&photo, &["--exposure-ev", "-2", "--if-revision", &token]).is_err());
+            assert_eq!(
+                load_source_sidecar(&photo)?.recipe().exposure_ev,
+                ev.parse::<f32>()?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_with_same_length_and_mtime_is_rejected() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"first")?;
+        let mtime = photo.metadata()?.modified()?;
+        let before = load_source_sidecar(&photo)?;
+        std::fs::write(&photo, b"other")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&photo)?
+            .set_modified(mtime)?;
+        assert!(save_sidecar(photo.to_str().unwrap(), &before).is_err());
+        assert!(!folder.0.join("Frame.ARW.exts").exists());
+        save(&photo, &["--exposure-ev", "1"])?;
+        std::fs::write(&photo, b"first")?;
+        assert!(load_source_sidecar(&photo).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn busy_reservation_preserves_competing_write_and_retry_succeeds() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.ARW");
+        std::fs::write(&photo, b"first")?;
+        let reserved = folder.0.join(".Frame.ARW.exts.tmp");
+        std::fs::write(&reserved, b"busy")?;
+        let snapshot = load_source_sidecar(&photo)?;
+        assert!(save_sidecar(photo.to_str().unwrap(), &snapshot).is_err());
+        assert_eq!(std::fs::read(&reserved)?, b"busy");
+        std::fs::remove_file(&reserved)?;
+        save_sidecar(photo.to_str().unwrap(), &snapshot)?;
+        assert!(!reserved.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_one_of_two_simultaneous_writers_can_commit() -> Result<()> {
+        let folder = Fixture::new()?;
+        let photo = folder.0.join("Frame.CR3");
+        std::fs::write(&photo, b"first")?;
+        let snapshot = load_source_sidecar(&photo)?;
+        let barrier = std::sync::Barrier::new(2);
+        let winners = std::thread::scope(|scope| {
+            let compete = |ev| {
+                let mut s = snapshot.clone();
+                s.set_recipe(EditRecipe {
+                    exposure_ev: ev,
+                    ..Default::default()
+                })
+                .unwrap();
+                barrier.wait();
+                save_sidecar(photo.to_str().unwrap(), &s).is_ok()
+            };
+            let a = scope.spawn(move || compete(1.));
+            let b = scope.spawn(move || compete(-2.));
+            usize::from(a.join().unwrap()) + usize::from(b.join().unwrap())
+        });
+        assert_eq!(winners, 1);
+        assert!(matches!(
+            load_source_sidecar(&photo)?.recipe().exposure_ev,
+            1. | -2.
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn saved_recipe_round_trips_without_decoding_or_rendering() -> Result<()> {
         let fixture = match Fixture::new() {
             Ok(value) => value,
@@ -731,7 +871,7 @@ mod tests {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         };
-        let sidecar_path = source.with_extension("exts");
+        let sidecar_path = sidecar_path_for_image(source.to_str().unwrap())?;
         assert_eq!(result["saved"], true);
         assert_eq!(result["recipe"]["exposure_ev"], -0.75);
         assert_eq!(
@@ -821,7 +961,7 @@ mod tests {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         };
-        let sidecar_path = source.with_extension("exts");
+        let sidecar_path = sidecar_path_for_image(source.to_str().unwrap())?;
         let saved = match std::fs::read(&sidecar_path) {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
@@ -979,7 +1119,7 @@ mod tests {
         let source = fixture.0.join("source.CR3");
         std::fs::write(&source, b"unchanged RAW")?;
         save(&source, &["--exposure-ev", "-0.75"])?;
-        let sidecar_path = source.with_extension("exts");
+        let sidecar_path = sidecar_path_for_image(source.to_str().unwrap())?;
         let mut document: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&sidecar_path)?)?;
         document["process_version"] = 1.into();

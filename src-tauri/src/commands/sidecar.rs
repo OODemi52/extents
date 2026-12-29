@@ -1,24 +1,27 @@
 use crate::app::AppState;
 use crate::core::sidecar::{
-    load_sidecar as load_sidecar_document, save_sidecar as save_sidecar_document, Sidecar,
+    load_sidecar as load_sidecar_document, save_sidecar as save_sidecar_document, EditRevision,
+    Sidecar,
 };
 use crate::renderer::RendererManager;
 use tauri::State;
 
 #[tauri::command]
-pub fn load_sidecar(path: String) -> Result<Sidecar, String> {
-    match load_sidecar_document(&path) {
-        Ok(sidecar) => Ok(sidecar),
-        Err(error) => Err(error.to_string()),
-    }
+pub async fn load_sidecar(path: String) -> Result<Sidecar, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        load_sidecar_document(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn save_sidecar(path: String, sidecar: Sidecar) -> Result<(), String> {
-    match save_sidecar_document(&path, &sidecar) {
-        Ok(()) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
+pub async fn save_sidecar(path: String, sidecar: Sidecar) -> Result<EditRevision, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_sidecar_document(&path, &sidecar).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

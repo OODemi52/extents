@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -126,7 +126,7 @@ async function sidecarSnapshot(path) {
 async function sourceSignature(source) {
   const info = await stat(source, { bigint: true });
   if (!info.isFile()) throw new Error("Source must be a regular image file");
-  return [info.dev, info.ino, info.size, info.mtimeNs].map(String).join(":");
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String).join(":");
 }
 
 /** A narrow adapter: model arguments never become shell commands or file paths. */
@@ -140,9 +140,7 @@ export class CliEditor {
     // including when the caller explicitly chose a symlink location.
     await realpath(this.source);
     this.signature = await sourceSignature(this.source);
-    this.sidecarPath =
-      this.source.slice(0, this.source.length - extname(this.source).length) +
-      ".exts";
+    this.sidecarPath = this.source + ".exts";
     this.saveCount = 0;
     this.expectedSidecar = await sidecarSnapshot(this.sidecarPath);
     if (this.expectedSidecar.bytes !== null) {
@@ -213,6 +211,12 @@ export class CliEditor {
       throw new Error("Extents returned an invalid preview report");
     }
     const appliedRecipe = validateRecipe(report.render.recipe);
+    if (!report.revision?.source)
+      throw new Error("Preview did not identify its source and edit revision");
+    this.revision ??= report.revision;
+    if (report.revision.source !== this.revision.source ||
+        report.revision.document !== this.revision.document)
+      throw new Error("Photo or sidecar changed. Reopen the photo before rendering.");
     await writeFile(
       join(this.directory, `${id}-render.json`),
       JSON.stringify(report, null, 2) + "\n",
@@ -239,6 +243,8 @@ export class CliEditor {
         "Sidecar changed during the run; refusing to replace another edit",
       );
     }
+    if (!this.revision?.source)
+      throw new Error("Render the photo before saving an edit");
     const recipe = validateRecipe(preview.recipe);
     // An older rendered preview can still be selected after saving an absolute WB.
     // Pin its legacy mode explicitly so replacement restores that exact preview.
@@ -259,6 +265,8 @@ export class CliEditor {
       const report = await this.command([
         "save-recipe",
         this.source,
+        "--if-revision",
+        JSON.stringify(this.revision),
         "--recipe",
         recipePath,
       ]);
@@ -277,6 +285,7 @@ export class CliEditor {
         );
       }
       this.expectedSidecar = confirmed;
+      this.revision = report.revision;
       return report;
     } catch (error) {
       error.sidecarWriteAttempted = true;

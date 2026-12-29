@@ -37,7 +37,10 @@ export type SidecarSourceInfo = {
   path_hint: string;
 };
 
+export type EditRevision = { source: string; document: string | null };
+
 export type Sidecar = {
+  revision: EditRevision;
   version: number;
   process_version: number;
   updated_at: string;
