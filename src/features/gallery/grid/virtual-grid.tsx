@@ -467,12 +467,15 @@ export const VirtualGrid = memo(
               layoutWidth,
             );
             const nextPosition = getItemPosition(index, geometry, layoutWidth);
-            const fromTransform = currentAnimation
-              ? window.getComputedStyle(item).transform
-              : getItemTransform(
-                  previousPosition.x - nextPosition.x,
-                  previousPosition.y + scrollDelta,
-                );
+            // An interrupted animation is still in the previous grid's scroll
+            // coordinates. Rebase both axes before animating to the next row.
+            const current = currentAnimation
+              ? new DOMMatrixReadOnly(window.getComputedStyle(item).transform)
+              : null;
+            const fromTransform = getItemTransform(
+              previousPosition.x - nextPosition.x + (current?.m41 ?? 0),
+              (current?.m42 ?? previousPosition.y) + scrollDelta,
+            );
 
             return {
               currentAnimation,

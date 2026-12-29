@@ -96,6 +96,35 @@ await withEditor(async (page) => {
   await visible(grid, "C.png");
   await resize(1440, 930);
   await visible(grid, "C.png");
+  // Freeze two successive column changes at their first frame. The second
+  // animation must start from the old on-screen row, not the old scroll offset.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await frames();
+  for (const width of [1280, 1024]) {
+    await resize(width, 930);
+    const inside = await grid.evaluate((el) => {
+      const option = document.getElementById(
+        el.getAttribute("aria-activedescendant"),
+      );
+      const animation = option.parentElement.getAnimations()[0];
+
+      if (!animation) return false;
+      animation.pause();
+      animation.currentTime = 0;
+      const item = option.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+
+      return item.top >= box.top && item.bottom <= box.bottom;
+    });
+    assert.ok(inside, "active row disappeared during reflow at " + width);
+  }
+  await grid.evaluate((el) =>
+    el.getAnimations({ subtree: true }).forEach((a) => a.cancel()),
+  );
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await frames();
+  await resize(1440, 930);
+  console.log("PASS interrupted grid reflow keeps the active row on screen");
   await scrollAway(grid, "scrollTop", 128);
   const anchor = await grid.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
