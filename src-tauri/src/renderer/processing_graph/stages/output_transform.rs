@@ -4,7 +4,6 @@ use crate::renderer::texture::DISPLAY_TEXTURE_FORMAT;
 const SHADER: &str = concat!(
     include_str!("../../../shaders/oklab.wgsl"),
     include_str!("../../../shaders/display_gamut.wgsl"),
-    include_str!("../../../shaders/chroma.wgsl"),
     include_str!("../../../shaders/output_transform.wgsl"),
 );
 

@@ -4,7 +4,6 @@ mod raw;
 use anyhow::Result;
 
 use super::processing_graph::DevelopmentParameters;
-use crate::core::editing::ProcessVersion;
 use crate::core::image::source::{decode_source_from_path, ImageSource, RasterEncoding};
 use crate::core::image::ImageDimensions;
 
@@ -161,7 +160,6 @@ impl DisplayIntent {
 pub(super) struct OutputTransformSettings {
     display_intent: DisplayIntent,
     base_exposure_ev: f32,
-    legacy_base_exposure_ev: f32,
 }
 
 /// Source-domain metadata retained for renderer inspection.
@@ -228,7 +226,6 @@ impl OutputTransformSettings {
         Self {
             display_intent,
             base_exposure_ev,
-            legacy_base_exposure_ev: base_exposure_ev,
         }
     }
 
@@ -236,18 +233,14 @@ impl OutputTransformSettings {
     /// display exposure across illuminants. Keep placement anchored to As Shot
     /// as the photographer changes the white balance.
     pub(super) fn raw(as_shot_green: Option<f32>) -> Self {
-        let legacy_base_exposure_ev = 1.5;
         let base_exposure_ev = as_shot_green
             .filter(|green| green.is_normal() && *green > 0.0)
             // The working signal can reach 2^120. Reserve f32 headroom for
             // the display matrix even if camera metadata is pathological.
-            .map_or(legacy_base_exposure_ev, |green| {
-                (0.65 - green.log2()).min(6.0)
-            });
+            .map_or(1.5, |green| (0.65 - green.log2()).min(6.0));
         Self {
             display_intent: DisplayIntent::ToneMapToSdr,
             base_exposure_ev,
-            legacy_base_exposure_ev,
         }
     }
 
@@ -257,11 +250,8 @@ impl OutputTransformSettings {
     }
 
     /// Returns the baseline display exposure applied before tone mapping.
-    pub(super) fn base_exposure_ev(self, version: ProcessVersion) -> f32 {
-        match version {
-            ProcessVersion::V2 => self.legacy_base_exposure_ev,
-            ProcessVersion::V3 => self.base_exposure_ev,
-        }
+    pub(super) fn base_exposure_ev(self) -> f32 {
+        self.base_exposure_ev
     }
 }
 

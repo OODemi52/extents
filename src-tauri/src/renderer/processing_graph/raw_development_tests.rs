@@ -59,8 +59,7 @@ fn camera_highlights_preserve_measured_color_and_recover_neutral_detail() {
         graph.set_input(&gpu.device, &gpu.queue, &input, version);
         tonal_tests::read_working(&gpu, &graph).expect("read linear camera test output")
     };
-    let legacy = draw(ProcessVersion::V2);
-    let current = draw(ProcessVersion::V3);
+    let current = draw(ProcessVersion::V1);
     for y in [8, 24] {
         for x in 4..width - 4 {
             let expected = light(x, y).min(limit);
@@ -75,16 +74,23 @@ fn camera_highlights_preserve_measured_color_and_recover_neutral_detail() {
                 let previous = current[y * width + x - 1][channel];
                 assert!((value - previous).abs() < 0.018, "discontinuity at {x},{y}");
             }
-            if light(x, y) < 0.55 {
-                assert_eq!(pixel, legacy[y * width + x]);
-            }
         }
     }
-    assert!(legacy[8 * width + 230][0] - legacy[8 * width + 230][1] > 0.5);
-    // Known strongly colored single-channel emitters and the fully measured
-    // patch retain all three WB values, including legitimate sensor headroom.
-    for y in [40, 56, 72, 84] {
-        assert_eq!(current[y * width + 64], legacy[y * width + 64]);
+    // These uniform patches should keep their measured values, including
+    // saturated single-channel lights and signal above nominal white.
+    for (y, expected) in [
+        (40, [limit, 0.22, 0.15]),
+        (56, [0.14, limit, 0.21]),
+        (72, [0.09, 0.26, limit]),
+        (84, [1.17, 1.15, 1.11]),
+    ] {
+        let actual = current[y * width + 64];
+        for c in 0..3 {
+            assert!(
+                (actual[c] - expected[c] * wb[c]).abs() < 0.001,
+                "patch {y}: {actual:?}"
+            );
+        }
     }
 
     // Colored, unclipped sensor patches can map outside the Rec.2020 triangle
@@ -96,35 +102,27 @@ fn camera_highlights_preserve_measured_color_and_recover_neutral_detail() {
     };
     let transform = camera.transform(recipe.temperature, recipe.tint);
     let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
-    graph.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V3);
+    graph.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
     let mut saw_negative = false;
-    for version in [ProcessVersion::V3, ProcessVersion::V2] {
-        graph.set_recipe(&gpu.device, &gpu.queue, &recipe, version);
-        let working = tonal_tests::read_working(&gpu, &graph).unwrap();
-        for (i, patch) in primaries.iter().enumerate() {
-            let at = 96 * width + (2 * i + 1) * width / 6;
-            let actual = working[at];
-            // The fixture's As Shot matrix is identity. Use the measured
-            // demosaiced signal so this assertion isolates the color matrix.
-            let sensor = match version {
-                ProcessVersion::V2 => legacy[at],
-                ProcessVersion::V3 => current[at],
-            };
-            for (channel, row) in transform.matrix.iter().enumerate() {
-                let signed = (0..3)
-                    .map(|c| sensor[c] / wb[c] * transform.gains[c] * row[c])
-                    .sum::<f32>();
-                saw_negative |= signed < -0.001;
-                let expected = if version == ProcessVersion::V3 {
-                    signed
-                } else {
-                    signed.max(0.0)
-                };
-                assert!(
-                    (actual[channel] - expected).abs() < 0.0005,
-                    "{version:?} {patch:?}: expected {expected}, got {actual:?}"
-                );
-            }
+    let version = ProcessVersion::V1;
+    graph.set_recipe(&gpu.device, &gpu.queue, &recipe, version);
+    let working = tonal_tests::read_working(&gpu, &graph).unwrap();
+    for (i, patch) in primaries.iter().enumerate() {
+        let at = 96 * width + (2 * i + 1) * width / 6;
+        let actual = working[at];
+        // The fixture's As Shot matrix is identity. Use the measured
+        // demosaiced signal so this assertion isolates the color matrix.
+        let sensor = current[at];
+        for (channel, row) in transform.matrix.iter().enumerate() {
+            let signed = (0..3)
+                .map(|c| sensor[c] / wb[c] * transform.gains[c] * row[c])
+                .sum::<f32>();
+            saw_negative |= signed < -0.001;
+            let expected = signed;
+            assert!(
+                (actual[channel] - expected).abs() < 0.0005,
+                "{version:?} {patch:?}: expected {expected}, got {actual:?}"
+            );
         }
     }
     assert!(

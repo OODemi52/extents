@@ -14,39 +14,32 @@ use extents_lib::renderer::output::{RenderSettings, RenderSize};
 #[path = "extents_cli/worker.rs"]
 mod worker;
 
-const USAGE: &str = "Usage: extents-cli render <image> --output <new.png> [--recipe <recipe.json>] [--exposure-ev <EV>] [--process-version <2|3>] [--max-long-edge <pixels> | --full-resolution]
-       extents-cli save-recipe <image> [--recipe <recipe.json>] [--exposure-ev <EV>] [--process-version <2|3>]
+const USAGE: &str = r#"Usage: extents-cli render <image> --output <new.png> [--recipe <recipe.json>] [adjustments] [--process-version 1] [--max-long-edge <pixels> | --full-resolution]
+       extents-cli save-recipe <image> [--recipe <recipe.json>] [adjustments] [--process-version 1] [--if-revision <json>]
        extents-cli worker <image>
 
-Uses the saved sidecar recipe (or defaults). --recipe replaces the numeric
-settings, with omitted numbers set to zero. An omitted white_balance retains
-the source's saved mode. A JSON null selects the legacy relative controls.
---white-balance accepts a preset name (as_shot, auto, daylight, cloudy, shade,
-tungsten, fluorescent, flash), null, or a JSON object such as
-'{\"mode\":\"custom\",\"kelvin\":4600,\"tint\":12}'. Absolute modes supersede relative
-temperature and tint. Individual flags
-override only their named values. --exposure-ev is measured in stops.
---contrast, --highlights, --shadows, --whites, --blacks, --temperature, --tint,
---saturation and --vibrance range from -100 to 100. Zero is neutral. Temperature
-and tint start at the as-shot RAW or encoded raster white balance. Positive
-temperature adds warmth and positive tint adds magenta.
-The sidecar selects the process version even when a recipe is supplied. New
-images use version 3. --process-version 2|3 explicitly selects a version for
-this render or save. Version 1 is read as the equivalent version 2.
+Flags change named settings on the saved edit. --recipe replaces the entire
+edit. Omitted numbers default to zero. A missing or null white_balance uses
+the source white balance with relative warmth and tint. Flags apply last.
+For example, on a photo saved with Tungsten, --exposure-ev 1 keeps Tungsten.
+--recipe neutral.json --exposure-ev 1 with {} in neutral.json resets the
+white balance and sets exposure to +1 stop. Only process 1 is supported.
 
-render writes a new PNG without changing the source image or sidecar. Output is
-fitted to a 1600-pixel long edge by default. --full-resolution keeps the source
-dimensions; both modes currently return 8-bit sRGB pixels. Prints JSON metadata
-and timings to stdout. Existing output files are never overwritten.
-worker accepts newline-delimited JSON render requests on stdin and retains the
-decoded source between requests. render.recipe is an optional whole-recipe
-replacement, like --recipe. render.process_version overrides the saved version
-for one request. The worker exits on EOF and emits JSON to stdout.
+--exposure-ev uses stops. --contrast, --highlights, --shadows, --whites,
+--blacks, --temperature, --tint, --saturation and --vibrance use -100 to 100.
+Zero is neutral. Positive temperature adds warmth and positive tint adds magenta.
+--white-balance accepts as_shot, auto, daylight, cloudy, shade, tungsten,
+fluorescent, flash, null, or JSON like '{"mode":"custom","kelvin":4600,"tint":12}'.
+These absolute choices supersede the relative temperature and tint controls.
 
-save-recipe requires --recipe, an adjustment or --process-version. It writes the
-image's sibling <filename>.<ext>.exts atomically. Pass --if-revision with the\nJSON revision returned by render to reject a stale selection. It does not decode or render the
-image, produce a PNG, or refresh an already-open desktop image. Prints the saved
-recipe and paths as JSON. Neither command opens a desktop window.";
+render creates an 8-bit sRGB PNG without changing the source or edit. Default
+long edge is 1600 pixels. --full-resolution keeps the source dimensions.
+worker retains one decoded image and accepts JSON lines on stdin. An optional
+render.recipe replaces the whole edit. render.process_version must be 1 if set.
+save-recipe requires a recipe, adjustment or process flag. It atomically writes
+<filename>.<ext>.exts beside the image. Supply the JSON revision returned by
+render with --if-revision to reject a stale write. A desktop already showing
+that image needs to reload the edit. All commands return JSON to stdout."#;
 
 enum Arguments {
     Render(RenderArguments),
@@ -314,19 +307,6 @@ fn parse_white_balance(setting: &str) -> Result<Option<WhiteBalance>> {
     }
 }
 
-/// An absent field preserves a saved WB choice. An explicit null restores the
-/// original relative temperature and tint behavior.
-fn replace_recipe(
-    mut recipe: EditRecipe,
-    has_white_balance: bool,
-    saved: &EditRecipe,
-) -> EditRecipe {
-    if !has_white_balance {
-        recipe.white_balance = saved.white_balance;
-    }
-    recipe
-}
-
 fn load_edited_sidecar(args: &RecipeArguments) -> Result<Sidecar> {
     let mut sidecar = match load_source_sidecar(&args.source) {
         Ok(sidecar) => sidecar,
@@ -338,19 +318,10 @@ fn load_edited_sidecar(args: &RecipeArguments) -> Result<Sidecar> {
             Err(error) => return Err(error).context("cannot read recipe JSON"),
         };
         // Decode from the original bytes so duplicate recipe keys are rejected.
-        let recipe = match serde_json::from_slice(&bytes) {
+        match serde_json::from_slice(&bytes) {
             Ok(recipe) => recipe,
             Err(error) => return Err(error).context("invalid recipe JSON"),
-        };
-        let fields: serde_json::Value = match serde_json::from_slice(&bytes) {
-            Ok(fields) => fields,
-            Err(error) => return Err(error).context("invalid recipe JSON"),
-        };
-        replace_recipe(
-            recipe,
-            fields.get("white_balance").is_some(),
-            sidecar.recipe(),
-        )
+        }
     } else {
         sidecar.recipe().clone()
     };
@@ -1113,8 +1084,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_sidecars_upgrade_with_neutral_tones_and_future_versions_are_preserved() -> Result<()>
-    {
+    fn six_control_edits_gain_neutral_defaults_and_future_versions_are_preserved() -> Result<()> {
         let fixture = Fixture::new()?;
         let source = fixture.0.join("source.CR3");
         std::fs::write(&source, b"unchanged RAW")?;
@@ -1126,7 +1096,7 @@ mod tests {
         document["recipe"] = serde_json::json!({"exposure_ev":-0.75});
         std::fs::write(&sidecar_path, serde_json::to_vec(&document)?)?;
         let legacy = load_sidecar(source.to_str().unwrap())?;
-        assert_eq!(legacy.process_version(), ProcessVersion::V2);
+        assert_eq!(legacy.process_version(), ProcessVersion::V1);
         assert_eq!(
             legacy.recipe(),
             &EditRecipe {
@@ -1136,7 +1106,7 @@ mod tests {
         );
         save(&source, &["--shadows", "40"])?;
         let current: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar_path)?)?;
-        assert_eq!(current["process_version"], 2);
+        assert_eq!(current["process_version"], 1);
         assert_eq!(current["recipe"]["exposure_ev"], -0.75);
         assert_eq!(current["recipe"]["shadows"], 40.0);
         for key in ["version", "process_version"] {
@@ -1157,47 +1127,23 @@ mod tests {
     }
 
     #[test]
-    fn process_version_follows_the_source_until_explicitly_changed() {
-        let fixture = Fixture::new().expect("create fixture");
+    fn process_one_is_the_only_writable_process() {
+        let fixture = Fixture::new().unwrap();
         let source = fixture.0.join("source.CR3");
-        let recipe_file = fixture.0.join("edits.json");
-        std::fs::write(&source, b"unchanged RAW").expect("write fixture");
-        std::fs::write(&recipe_file, r#"{"blacks":50}"#).expect("write recipe");
-        let source_name = source.to_str().unwrap();
-        let recipe_name = recipe_file.to_str().unwrap();
-        let selection = |extra: &[&str]| {
-            let mut args = vec!["render", source_name, "--output", "unused.png"];
-            args.extend_from_slice(extra);
-            let render = parse_render(&args).expect("parse render arguments");
-            load_edited_sidecar(&render.edits).expect("load render settings")
-        };
-
-        assert_eq!(selection(&[]).process_version(), ProcessVersion::V3);
-        assert_eq!(
-            save(&source, &["--process-version", "2"]).unwrap()["processVersion"],
-            2
-        );
-        assert_eq!(
-            selection(&["--recipe", recipe_name]).process_version(),
-            ProcessVersion::V2
-        );
-        assert_eq!(
-            selection(&["--process-version", "3"]).process_version(),
-            ProcessVersion::V3
-        );
-        let saved = save(&source, &["--recipe", recipe_name]).unwrap();
-        assert_eq!(saved["processVersion"], 2);
-        assert_eq!(saved["recipe"]["blacks"], 50.0);
-        let migrated = save(&source, &["--process-version", "3"]).unwrap();
-        assert_eq!(migrated["recipe"], saved["recipe"]);
-        assert_eq!(selection(&[]).process_version(), ProcessVersion::V3);
-        for value in ["0", "4", "-1", "v3"] {
+        std::fs::write(&source, b"unchanged RAW").unwrap();
+        let saved = save(&source, &["--process-version", "1"]).unwrap();
+        assert_eq!(saved["processVersion"], 1);
+        for value in ["0", "2", "3", "4", "-1", "v3"] {
             assert!(save(&source, &["--process-version", value]).is_err());
         }
+        assert_eq!(
+            load_source_sidecar(&source).unwrap().process_version(),
+            ProcessVersion::V1
+        );
     }
 
     #[test]
-    fn absolute_white_balance_is_preserved_by_older_recipe_calls_and_can_be_cleared() {
+    fn flags_preserve_white_balance_and_whole_recipes_reset_it() {
         let fixture = Fixture::new().unwrap();
         let source = fixture.0.join("source.CR3");
         let file = fixture.0.join("edits.json");
@@ -1207,16 +1153,26 @@ mod tests {
         assert!(parse_white_balance(r#"{"mode":"cloudy","mode":"shade"}"#).is_err());
         let saved = save(&source, &["--white-balance", custom]).unwrap();
         assert_eq!(saved["recipe"]["white_balance"]["kelvin"], 4150.0);
-        let older = save(&source, &["--recipe", file.to_str().unwrap()]).unwrap();
+        let flagged = save(&source, &["--exposure-ev", "1"]).unwrap();
         assert_eq!(
-            older["recipe"]["white_balance"],
+            flagged["recipe"]["white_balance"],
             saved["recipe"]["white_balance"]
         );
-        assert_eq!(
-            save(&source, &["--white-balance", "cloudy"]).unwrap()["recipe"]["white_balance"]
-                ["mode"],
-            "cloudy"
-        );
+        let replaced = save(&source, &["--recipe", file.to_str().unwrap()]).unwrap();
+        assert!(replaced["recipe"]["white_balance"].is_null());
+        assert_eq!(replaced["recipe"]["exposure_ev"], 0.0);
+        let both = save(
+            &source,
+            &[
+                "--white-balance",
+                "cloudy",
+                "--recipe",
+                file.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(both["recipe"]["white_balance"]["mode"], "cloudy");
+        assert_eq!(both["recipe"]["shadows"], 18.0);
         assert!(save(
             &source,
             &[

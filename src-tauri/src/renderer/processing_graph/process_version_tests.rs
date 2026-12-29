@@ -7,23 +7,22 @@ use crate::renderer::input::{InputImage, OutputTransformSettings, SourceMetadata
 fn raw_display_placement_cancels_as_shot_green_normalization() {
     for green in [0.33, 0.42, 0.56, 1.0] {
         let raw = OutputTransformSettings::raw(Some(green));
-        let effective = green * raw.base_exposure_ev(ProcessVersion::V3).exp2();
+        let effective = green * raw.base_exposure_ev().exp2();
         assert!((effective - 0.65_f32.exp2()).abs() < 1e-5);
-        assert_eq!(raw.base_exposure_ev(ProcessVersion::V2), 1.5);
     }
     for invalid in [None, Some(0.0), Some(f32::NAN)] {
         assert_eq!(
-            OutputTransformSettings::raw(invalid).base_exposure_ev(ProcessVersion::V3),
+            OutputTransformSettings::raw(invalid).base_exposure_ev(),
             1.5
         );
     }
     let extreme = OutputTransformSettings::raw(Some(f32::MIN_POSITIVE));
-    assert!(extreme.base_exposure_ev(ProcessVersion::V3) <= 6.0);
+    assert!(extreme.base_exposure_ev() <= 6.0);
 }
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn retained_bayer_version_switches_match_fresh_development_and_guidance() {
+fn retained_bayer_recipe_switches_match_fresh_development_and_guidance() {
     let gpu = GpuContext::new().expect("initialize GPU");
     let dimensions = ImageDimensions::new(96, 40).unwrap();
     let cfa = [0, 1, 1, 2];
@@ -69,22 +68,17 @@ fn retained_bayer_version_switches_match_fresh_development_and_guidance() {
             .read_display_output(&gpu.device, &gpu.queue, &RenderSettings::default())
             .expect("read display pixels")
     };
-    let mut retained = open(ProcessVersion::V2);
-    let v2 = render(&mut retained, ProcessVersion::V2);
-    assert_eq!(retained.base_exposure_ev(), 1.5);
-    let v3 = render(&mut open(ProcessVersion::V3), ProcessVersion::V3);
-    assert_ne!(v2, v3);
-    assert_eq!(render(&mut retained, ProcessVersion::V3), v3);
+    let version = ProcessVersion::V1;
+    let mut retained = open(version);
+    let reference = render(&mut open(version), version);
+    assert_eq!(render(&mut retained, version), reference);
     assert!((retained.base_exposure_ev() - (0.65 - 0.45_f32.log2())).abs() < 1e-6);
-    assert_eq!(render(&mut retained, ProcessVersion::V2), v2);
-    assert_eq!(retained.base_exposure_ev(), 1.5);
 
-    retained.set_recipe(
-        &gpu.device,
-        &gpu.queue,
-        &EditRecipe::default(),
-        ProcessVersion::V3,
-    );
+    let changed = EditRecipe {
+        white_balance: Some(crate::core::editing::WhiteBalance::Tungsten),
+        ..Default::default()
+    };
+    retained.set_recipe(&gpu.device, &gpu.queue, &changed, version);
     assert!(!retained.guidance_ready);
-    assert_eq!(render(&mut retained, ProcessVersion::V3), v3);
+    assert_eq!(render(&mut retained, version), reference);
 }

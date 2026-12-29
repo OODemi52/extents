@@ -3,53 +3,6 @@ use super::*;
 use crate::renderer::context::GpuContext;
 use std::sync::mpsc;
 
-fn global_reference(mut y: f64, r: &EditRecipe) -> f64 {
-    if r.contrast != 0.0 && y > 0.0 {
-        y = 0.18 * (y / 0.18).powf(2.0f64.powf(0.75 * r.contrast as f64 / 100.0));
-    }
-    let white_gain = 2.0f64.powf(2.0 * r.whites as f64 / 100.0);
-    y *= 1.0 + (white_gain - 1.0) * y / (y + 0.72);
-    (y + 0.0225 * r.blacks as f64 / 100.0 * 0.045 / (y + 0.045)).max(0.0)
-}
-
-#[test]
-fn legacy_global_curves_are_monotone_and_contrast_keeps_its_pivot() {
-    for contrast in [-100.0, 0.0, 100.0] {
-        let r = EditRecipe {
-            contrast,
-            ..Default::default()
-        };
-        assert!((global_reference(0.18, &r) - 0.18).abs() < 1e-14);
-        for whites in [-100.0, 0.0, 100.0] {
-            for blacks in [-100.0, 0.0, 100.0] {
-                let r = EditRecipe {
-                    contrast,
-                    whites,
-                    blacks,
-                    ..Default::default()
-                };
-                let mut previous = global_reference(0.0, &r);
-                for i in 0..2048 {
-                    let result =
-                        global_reference(2.0f64.powf(-24.0 + i as f64 * 40.0 / 2047.0), &r);
-                    assert!(result.is_finite() && result >= previous - 1e-14);
-                    previous = result;
-                }
-            }
-        }
-    }
-    assert_eq!(global_reference(0.0, &EditRecipe::default()), 0.0);
-    assert!(
-        global_reference(
-            0.0,
-            &EditRecipe {
-                blacks: 100.0,
-                ..Default::default()
-            }
-        ) > 0.0
-    );
-}
-
 fn install(
     gpu: &GpuContext,
     graph: &mut ImageProcessingGraph,
@@ -149,17 +102,6 @@ fn draw(
     read_working(gpu, graph)
 }
 
-fn legacy_graph(gpu: &GpuContext) -> ImageProcessingGraph {
-    let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
-    graph.set_recipe(
-        &gpu.device,
-        &gpu.queue,
-        &EditRecipe::default(),
-        ProcessVersion::V2,
-    );
-    graph
-}
-
 #[test]
 #[ignore = "requires a working GPU adapter"]
 fn gpu_raw_base_and_manual_exposure_enter_working_light_once() -> Result<()> {
@@ -195,71 +137,6 @@ fn gpu_raw_base_and_manual_exposure_enter_working_light_once() -> Result<()> {
 
 #[path = "scene_chroma_tests.rs"]
 mod scene_chroma_tests;
-
-#[test]
-#[ignore = "requires a working GPU adapter"]
-fn gpu_legacy_global_tones_match_reference_including_hdr_and_raw_baseline() -> Result<()> {
-    let gpu = GpuContext::new()?;
-    let mut graph = legacy_graph(&gpu);
-    for baseline_ev in [0.0f32, 1.5] {
-        let baseline = baseline_ev.exp2();
-        let pixels: Vec<[f32; 4]> = (0..257)
-            .map(|i| {
-                let y = if i == 0 {
-                    0.0
-                } else if i == 1 {
-                    0.18 / baseline
-                } else {
-                    2.0f32.powf(-20.0 + (i - 2) as f32 * 32.0 / 254.0)
-                };
-                [y, y, y, 0.37]
-            })
-            .collect();
-        install(&gpu, &mut graph, 257, 1, &pixels);
-        graph.update_output_transform(&gpu.device, &gpu.queue, 0, baseline_ev);
-        assert_eq!(draw(&gpu, &mut graph, &EditRecipe::default())?, pixels);
-        for contrast in [-100.0, 0.0, 100.0] {
-            for whites in [-100.0, 0.0, 100.0] {
-                for blacks in [-100.0, 0.0, 100.0] {
-                    let recipe = EditRecipe {
-                        contrast,
-                        whites,
-                        blacks,
-                        ..Default::default()
-                    };
-                    let result = draw(&gpu, &mut graph, &recipe)?;
-                    for (actual, input) in result.iter().zip(&pixels) {
-                        let expected = global_reference(input[0] as f64 * baseline as f64, &recipe)
-                            / baseline as f64;
-                        for channel in &actual[..3] {
-                            assert!(channel.is_finite());
-                            assert!(
-                                (*channel as f64 - expected).abs()
-                                    <= 0.0003 * expected.abs() + 1e-6,
-                                "{recipe:?} at {input:?}: actual {actual:?}, expected {expected}"
-                            );
-                        }
-                        assert_eq!(actual[3], input[3]);
-                    }
-                }
-            }
-        }
-        assert_eq!(draw(&gpu, &mut graph, &EditRecipe::default())?, pixels);
-        let exposed = draw(
-            &gpu,
-            &mut graph,
-            &EditRecipe {
-                exposure_ev: -1.0,
-                ..Default::default()
-            },
-        )?;
-        for (actual, input) in exposed.iter().zip(&pixels) {
-            // GPU exp2 is approximate; allow a few float ulps for a one-stop gain.
-            assert!((actual[0] - input[0] * 0.5).abs() <= input[0].abs() * 2e-7 + 1e-12);
-        }
-    }
-    Ok(())
-}
 
 fn means(input: &[f64], w: usize, h: usize, r: usize) -> Vec<f64> {
     let mut integral = vec![0.0; (w + 1) * (h + 1)];
@@ -355,7 +232,7 @@ fn smooth(a: f64, b: f64, x: f64) -> f64 {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gpu_legacy_guidance_matches_reference_and_invalidates_on_source_change() -> Result<()> {
+fn gpu_photographic_guidance_matches_reference_and_invalidates_on_source_change() -> Result<()> {
     let gpu = GpuContext::new()?;
     for w in [65usize, 1031] {
         let h = 17;
@@ -374,30 +251,23 @@ fn gpu_legacy_guidance_matches_reference_and_invalidates_on_source_change() -> R
             })
             .collect();
         let guide = guide_reference(&pixels, w, h);
-        let mut graph = legacy_graph(&gpu);
+        let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
         install(&gpu, &mut graph, w as u32, h as u32, &pixels);
         graph.update_output_transform(&gpu.device, &gpu.queue, 0, 1.5);
         let recipe = EditRecipe {
             shadows: 70.0,
             highlights: -60.0,
-            contrast: 20.0,
-            whites: -10.0,
-            blacks: 10.0,
             ..Default::default()
         };
         let output = draw(&gpu, &mut graph, &recipe)?;
         for (i, (actual, input)) in output.iter().zip(&pixels).enumerate() {
             let z = guide[i] + 1.5 - 0.18f64.log2();
-            let ev = 2.0 * (0.7 * (1.0 - smooth(-4.0, 0.0, z)) - 0.6 * smooth(0.0, 4.0, z));
-            let gain = ev.exp2();
-            let y = luminance(input) * gain * 1.5f64.exp2();
-            let mapped = global_reference(y, &recipe);
+            let shadow = 1.0 - smooth(-4.5, 0.5, z);
+            let highlight = smooth(0.0, 3.5, z) * (1.0 - smooth(3.5, 7.75, z));
+            let ev = 2.6 * 0.7 * shadow - 2.0 * 0.6 * highlight;
+            let gain = (1.5 + ev).exp2();
             for c in 0..3 {
-                let expected = if y > 0.0 {
-                    input[c] as f64 * gain * mapped / y
-                } else {
-                    mapped / 1.5f64.exp2()
-                };
+                let expected = input[c] as f64 * gain;
                 assert!(
                     (actual[c] as f64 - expected).abs() < 0.003 * expected.abs() + 2e-6,
                     "pixel {i}: {actual:?}, channel {c} expected {expected}"
@@ -411,11 +281,12 @@ fn gpu_legacy_guidance_matches_reference_and_invalidates_on_source_change() -> R
             ..recipe.clone()
         };
         let cached = draw(&gpu, &mut graph, &changed)?;
-        let mut fresh = legacy_graph(&gpu);
+        let mut fresh = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
         install(&gpu, &mut fresh, w as u32, h as u32, &pixels);
         fresh.update_output_transform(&gpu.device, &gpu.queue, 0, 1.5);
         assert_eq!(cached, draw(&gpu, &mut fresh, &changed)?);
-        assert_eq!(draw(&gpu, &mut graph, &EditRecipe::default())?, pixels);
+        let neutral = draw(&gpu, &mut graph, &EditRecipe::default())?;
+        assert_eq!(neutral, draw(&gpu, &mut fresh, &EditRecipe::default())?);
         for pixel in &mut pixels {
             for c in &mut pixel[..3] {
                 *c *= 0.3;
@@ -606,7 +477,7 @@ fn gpu_guided_photographic_gains_preserve_detail_at_a_light_dark_edge() {
 #[ignore = "requires a working GPU adapter"]
 fn gpu_photographic_display_retains_bright_color_and_orders_hdr_grays() {
     let gpu = GpuContext::new().expect("create GPU context");
-    let mut graph = legacy_graph(&gpu);
+    let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
     let mut samples = [0.0, 0.18, 1.0, 4.0, 8.0, 16.0]
         .map(|y| [y, y, y, 0.5])
         .to_vec();
@@ -630,34 +501,22 @@ fn gpu_photographic_display_retains_bright_color_and_orders_hdr_grays() {
         &gpu.device,
         &gpu.queue,
         &EditRecipe::default(),
-        ProcessVersion::V2,
-    );
-    let legacy = graph
-        .read_display_output(&gpu.device, &gpu.queue, &settings)
-        .expect("read v2 colors");
-    graph.set_recipe(
-        &gpu.device,
-        &gpu.queue,
-        &EditRecipe::default(),
-        ProcessVersion::V3,
+        ProcessVersion::V1,
     );
     let current = graph
         .read_display_output(&gpu.device, &gpu.queue, &settings)
-        .expect("read v3 colors");
+        .expect("read display colors");
     let gray = |x: u32| current.get_pixel(x, 0)[1];
-    for x in 0..2 {
-        assert!(gray(x).abs_diff(legacy.get_pixel(x, 0)[1]) <= 1);
+    assert_eq!(gray(0), 0);
+    assert!(gray(1).abs_diff(141) <= 2);
+    assert!((230..=238).contains(&gray(2)));
+    for x in 1..=5 {
+        assert!(gray(x) > gray(x - 1));
     }
-    // The bright neutral moves closer to diffuse white, leaving room for HDR.
-    assert!((4..=9).contains(&gray(2).saturating_sub(legacy.get_pixel(2, 0)[1])));
-    assert!(gray(3) < gray(4) && gray(4) < gray(5));
-    for (x, low_channel) in [(6, 2), (7, 0)] {
-        assert!(
-            legacy.get_pixel(x, 0)[low_channel]
-                .saturating_sub(current.get_pixel(x, 0)[low_channel])
-                >= 15
-        );
-        assert_eq!(current.get_pixel(x, 0)[3], 128);
+    for (x, hi, lo) in [(6, 0, 2), (7, 2, 0)] {
+        let p = current.get_pixel(x, 0);
+        assert!(p[hi] > p[lo].saturating_add(50), "bright color {p:?}");
+        assert_eq!(p[3], 128);
     }
     // Chroma direction in linear sRGB survives both the tone and gamut operations.
     let linear = |v: u8| {

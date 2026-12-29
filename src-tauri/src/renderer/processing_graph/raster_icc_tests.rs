@@ -80,7 +80,7 @@ fn gpu_icc_preserves_wide_light_precision_orientation_and_neutral_sampling() {
         ImageDimensions::new(24, 8).unwrap()
     );
     let mut graph = ImageProcessingGraph::new(d, q);
-    graph.set_input(d, q, &input, ProcessVersion::V3);
+    graph.set_input(d, q, &input, ProcessVersion::V1);
     let working = read_working(&gpu, &graph).unwrap();
     let red = working[0];
     assert!(
@@ -103,7 +103,7 @@ fn gpu_icc_preserves_wide_light_precision_orientation_and_neutral_sampling() {
         exposure_ev: -0.75,
         ..Default::default()
     };
-    graph.set_recipe(d, q, &recipe, ProcessVersion::V3);
+    graph.set_recipe(d, q, &recipe, ProcessVersion::V1);
     let edited = read_working(&gpu, &graph).unwrap();
     let rgb =
         RasterEncoding::LinearRec2020.to_linear_srgb([edited[15][0], edited[15][1], edited[15][2]]);
@@ -114,7 +114,7 @@ fn gpu_icc_preserves_wide_light_precision_orientation_and_neutral_sampling() {
     assert!(edited[15][1] < working[15][1] * 0.75);
     assert_eq!(edited[0][3], red[3]);
 
-    graph.set_input(d, q, &equivalent, ProcessVersion::V3);
+    graph.set_input(d, q, &equivalent, ProcessVersion::V1);
     let equal_auto = graph.inspect_white_balance(&automatic);
     assert!(
         (auto.kelvin - equal_auto.kelvin).abs() < 1.0 && (auto.tint - equal_auto.tint).abs() < 0.1

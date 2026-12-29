@@ -85,7 +85,7 @@ mod tests {
         for value in [65_535_u32, 65_536, 24_000_000] {
             let scope = DisplayScope {
                 source_path: "/copié/example.ARW".to_owned(),
-                process_version: ProcessVersion::V2,
+                process_version: ProcessVersion::V1,
                 recipe: EditRecipe::default(),
                 source_kind: "RAW",
                 source_width: 6000,
@@ -110,7 +110,7 @@ mod tests {
         let pair = [-0.25, 1.75, 0.125, 0.0, 1.0, 0.5, 0.75];
         let scope = GamutScope {
             source_path: "p".to_owned(),
-            process_version: ProcessVersion::V3,
+            process_version: ProcessVersion::V1,
             recipe: EditRecipe::default(),
             source_kind: "Raster",
             source_width: 1,

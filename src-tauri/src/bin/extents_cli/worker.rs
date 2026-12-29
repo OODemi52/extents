@@ -5,13 +5,13 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use extents_lib::core::editing::ProcessVersion;
+use extents_lib::core::editing::{EditRecipe, ProcessVersion};
 use extents_lib::renderer::offscreen::OffscreenImage;
 use extents_lib::renderer::output::RenderSettings;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{load_source_sidecar, render_to_file, replace_recipe, validate_output_path};
+use super::{load_source_sidecar, render_to_file, validate_output_path};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
@@ -27,7 +27,7 @@ struct Request {
 struct RenderRequest {
     output: PathBuf,
     #[serde(default)]
-    recipe: Option<Value>,
+    recipe: Option<EditRecipe>,
     #[serde(default)]
     process_version: Option<ProcessVersion>,
     #[serde(default)]
@@ -49,6 +49,7 @@ pub(super) fn run(source: PathBuf) -> Result<()> {
     let initial = std::fs::metadata(&source).context("cannot inspect source image")?;
     ensure!(initial.is_file(), "source must be an image file");
     let mut image = None;
+    let mut decoded_source = None;
     let mut render_index = 0u64;
     serve(io::stdin().lock(), io::stdout().lock(), |request| {
         source_unchanged(&source, &initial)?;
@@ -58,13 +59,16 @@ pub(super) fn run(source: PathBuf) -> Result<()> {
             Ok(sidecar) => sidecar,
             Err(error) => return Err(error),
         };
-        if let Some(fields) = request.recipe {
-            let has_white_balance = fields.get("white_balance").is_some();
-            let requested = match serde_json::from_value(fields) {
-                Ok(recipe) => recipe,
-                Err(error) => return Err(error).context("invalid recipe JSON"),
-            };
-            let recipe = replace_recipe(requested, has_white_balance, sidecar.recipe());
+        let digest = &sidecar.revision().context("missing photo revision")?.source;
+        if let Some(previous) = &decoded_source {
+            ensure!(
+                previous == digest,
+                "source image changed; reopen it before rendering"
+            );
+        } else {
+            decoded_source = Some(digest.clone());
+        }
+        if let Some(recipe) = request.recipe {
             if let Err(error) = sidecar.set_recipe(recipe) {
                 return Err(error);
             }
@@ -126,14 +130,18 @@ fn serve(
         }
         let mut id = Value::Null;
         let result = (|| {
-            let value: Value = serde_json::from_slice(&line).context("invalid request JSON")?;
-            id = value
-                .get("id")
-                .filter(|id| id.is_u64())
-                .cloned()
-                .unwrap_or(Value::Null);
-            let request: Request =
-                serde_json::from_value(value).context("invalid render request")?;
+            // Decode the typed request directly. Going through Value silently
+            // accepts duplicate fields, including conflicting recipe values.
+            let request: Request = match serde_json::from_slice(&line) {
+                Ok(request) => request,
+                Err(error) => {
+                    id = serde_json::from_slice::<Value>(&line)
+                        .ok()
+                        .and_then(|v| v.get("id")?.as_u64())
+                        .into();
+                    return Err(error).context("invalid render request");
+                }
+            };
             id = request.id.into();
             render(request.render)
         })();
@@ -183,6 +191,24 @@ mod tests {
             .contains("fixture render failure"));
         assert_eq!(responses[3]["id"], 3);
         assert_eq!(responses[3]["result"]["width"], 10);
+        Ok(())
+    }
+
+    #[test]
+    fn worker_rejects_duplicate_values_and_unavailable_processes() -> Result<()> {
+        for fields in [
+            r#""recipe":{"exposure_ev":1,"exposure_ev":2}"#,
+            r#""recipe":{"white_balance":null,"white_balance":{"mode":"cloudy"}}"#,
+            r#""process_version":2"#,
+            r#""process_version":3"#,
+        ] {
+            let line = format!(r#"{{"id":4,"render":{{"output":"unsafe.png",{fields}}}}}"#);
+            let mut output = Vec::new();
+            serve(line.as_bytes(), &mut output, |_| panic!("must not render"))?;
+            let response: Value = serde_json::from_slice(&output)?;
+            assert_eq!(response["id"], 4);
+            assert!(response["error"].is_string());
+        }
         Ok(())
     }
 

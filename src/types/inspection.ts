@@ -2,7 +2,7 @@ import type { EditRecipe, WhiteBalance } from "./sidecar";
 
 export type GamutScopeRequest = {
   path: string;
-  processVersion: 2 | 3;
+  processVersion: 1;
   recipe?: EditRecipe;
 };
 
@@ -42,7 +42,7 @@ export type GamutSample = [
 
 export type GamutScope = {
   sourcePath: string;
-  processVersion: 2 | 3;
+  processVersion: 1;
   recipe: EditRecipe;
   sourceKind: "RAW" | "Raster";
   sourceWidth: number;

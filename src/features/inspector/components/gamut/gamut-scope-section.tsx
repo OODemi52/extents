@@ -46,9 +46,7 @@ export function GamutScopePlot({
   const stageHelp =
     stage === "display"
       ? "After the display transform, before sRGB encoding."
-      : data?.processVersion === 2
-        ? "V2 applies Saturation and Vibrance at display output."
-        : "Before the display transform; bright pixels can exceed 1.";
+      : "Before the display transform. Bright pixels can exceed 1.";
   const range = `${count.toLocaleString()} samples · RGB ${channel(plot.minimum)} to ${channel(plot.maximum)}`;
 
   return (

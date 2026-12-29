@@ -472,9 +472,7 @@ impl Renderer {
             process_version: self.processing_graph.process_version(),
             development_source: development_source.label().to_string(),
             display_intent: output_transform.display_intent().label().to_string(),
-            base_exposure_ev: Some(
-                output_transform.base_exposure_ev(self.processing_graph.process_version()),
-            ),
+            base_exposure_ev: Some(output_transform.base_exposure_ev()),
             user_exposure_ev: self.inspection.pipeline.user_exposure_ev,
             camera_white_balance: self.processing_graph.camera_white_balance(),
             white_balance: Some(self.processing_graph.white_balance_inspection()),

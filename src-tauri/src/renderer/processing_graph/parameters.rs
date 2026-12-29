@@ -1,4 +1,4 @@
-use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
+use crate::core::editing::{EditRecipe, WhiteBalance, WhiteBalanceInspection};
 use crate::core::image::source::RasterEncoding;
 use crate::renderer::white_balance::{
     raster_absolute, raster_matrix, CameraColor, Illuminant, Matrix,
@@ -64,12 +64,8 @@ impl DevelopmentParameters {
         }))
     }
 
-    fn to_uniform_block(
-        &self,
-        version: ProcessVersion,
-        recipe: &EditRecipe,
-    ) -> DevelopmentUniformBlock {
-        let mut block = DevelopmentUniformBlock::raster_srgb(version);
+    fn to_uniform_block(&self, recipe: &EditRecipe) -> DevelopmentUniformBlock {
+        let mut block = DevelopmentUniformBlock::raster_srgb();
         let absolute = recipe
             .white_balance
             .map(|selection| self.resolve(selection));
@@ -125,15 +121,14 @@ struct DevelopmentUniformBlock {
     camera_to_working_red: [f32; 4],
     camera_to_working_green: [f32; 4],
     camera_to_working_blue: [f32; 4],
-    process_version: u32,
     // The following vec4 starts on a 16-byte boundary in WGSL.
     raster_is_working: u32,
-    _padding: [u32; 2],
+    _padding: [u32; 3],
     clipping_levels: [f32; 4],
 }
 
 impl DevelopmentUniformBlock {
-    fn raster_srgb(version: ProcessVersion) -> Self {
+    fn raster_srgb() -> Self {
         Self {
             cfa_pattern: [0, 0, 0, 0],
             black_levels: [0.0, 0.0, 0.0, 0.0],
@@ -142,9 +137,8 @@ impl DevelopmentUniformBlock {
             camera_to_working_red: [1.0, 0.0, 0.0, 0.0],
             camera_to_working_green: [0.0, 1.0, 0.0, 0.0],
             camera_to_working_blue: [0.0, 0.0, 1.0, 0.0],
-            process_version: version.into(),
             raster_is_working: 0,
-            _padding: [0; 2],
+            _padding: [0; 3],
             clipping_levels: [1.0; 4],
         }
     }
@@ -158,7 +152,7 @@ impl DevelopmentUniformBlock {
 
 impl Default for DevelopmentUniformBlock {
     fn default() -> Self {
-        Self::raster_srgb(ProcessVersion::default())
+        Self::raster_srgb()
     }
 }
 
@@ -187,20 +181,14 @@ impl DevelopmentParametersBuffer {
         &mut self,
         queue: &wgpu::Queue,
         source: DevelopmentParameters,
-        version: ProcessVersion,
         recipe: &EditRecipe,
     ) {
         self.source = source;
-        self.update(queue, version, recipe);
+        self.update(queue, recipe);
     }
 
-    pub(super) fn update(
-        &mut self,
-        queue: &wgpu::Queue,
-        version: ProcessVersion,
-        recipe: &EditRecipe,
-    ) {
-        let block = self.source.to_uniform_block(version, recipe);
+    pub(super) fn update(&mut self, queue: &wgpu::Queue, recipe: &EditRecipe) {
+        let block = self.source.to_uniform_block(recipe);
         self.camera_white_balance = match self.source {
             DevelopmentParameters::RawBayer(_) => Some([
                 block.white_balance[0],
@@ -254,12 +242,8 @@ pub(super) struct AdjustmentParameters {
 }
 
 impl AdjustmentParameters {
-    /// V3 applies base and user exposure together. V2 uses the base here for tonal weights.
-    pub(super) fn from_recipe(
-        recipe: &EditRecipe,
-        base_exposure_ev: f32,
-        version: ProcessVersion,
-    ) -> Self {
+    /// Base and user exposure are applied together in scene light.
+    pub(super) fn from_recipe(recipe: &EditRecipe, base_exposure_ev: f32) -> Self {
         Self {
             exposure: [
                 recipe.exposure_ev,
@@ -271,21 +255,16 @@ impl AdjustmentParameters {
                 recipe.contrast / 100.0,
                 recipe.whites / 100.0,
                 recipe.blacks / 100.0,
-                u32::from(version) as f32,
+                0.0,
             ],
-            chroma: match version {
-                ProcessVersion::V2 => [0.0; 4],
-                ProcessVersion::V3 => {
-                    [recipe.saturation / 100.0, recipe.vibrance / 100.0, 0.0, 0.0]
-                }
-            },
+            chroma: [recipe.saturation / 100.0, recipe.vibrance / 100.0, 0.0, 0.0],
         }
     }
 }
 
 impl Default for AdjustmentParameters {
     fn default() -> Self {
-        Self::from_recipe(&EditRecipe::default(), 0.0, ProcessVersion::default())
+        Self::from_recipe(&EditRecipe::default(), 0.0)
     }
 }
 
@@ -331,35 +310,19 @@ impl AdjustmentParametersBuffer {
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
 pub(super) struct OutputTransformParameters {
     display: [u32; 4],
-    render: [f32; 4],
 }
 
 impl OutputTransformParameters {
-    /// Packs the current output transform settings into a uniform block.
-    pub(super) fn from_output_transform(
-        display_intent: u32,
-        base_exposure_ev: f32,
-        version: ProcessVersion,
-        recipe: &EditRecipe,
-    ) -> Self {
+    pub(super) fn from_output_transform(display_intent: u32) -> Self {
         Self {
-            display: [display_intent, version.into(), 0, 0],
-            render: match version {
-                ProcessVersion::V2 => [
-                    base_exposure_ev,
-                    recipe.saturation / 100.0,
-                    recipe.vibrance / 100.0,
-                    0.0,
-                ],
-                ProcessVersion::V3 => [0.0; 4],
-            },
+            display: [display_intent, 0, 0, 0],
         }
     }
 }
 
 impl Default for OutputTransformParameters {
     fn default() -> Self {
-        Self::from_output_transform(0, 0.0, ProcessVersion::default(), &EditRecipe::default())
+        Self::from_output_transform(0)
     }
 }
 

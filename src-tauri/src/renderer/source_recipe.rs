@@ -68,21 +68,21 @@ mod tests {
         let mut selection = SourceRecipe::default();
         let legacy = sidecar(1, -3.0);
         selection.select("moved.cr3", None);
-        assert!(!selection.sync(Some("previous.png"), &sidecar(3, 2.0)));
+        assert!(!selection.sync(Some("previous.png"), &sidecar(1, 2.0)));
         let first = selection.bind_input(Some(&legacy));
         assert_eq!(first.recipe.exposure_ev, -3.0);
-        assert_eq!(first.version, ProcessVersion::V2);
+        assert_eq!(first.version, ProcessVersion::V1);
         selection.select("fresh.cr3", None);
         assert_eq!(selection.bind_input(None).recipe, EditRecipe::default());
         selection.select("moved.cr3", Some(&legacy));
         for exposure in [1.0, 2.0] {
-            assert!(!selection.sync(Some("moved.cr3"), &sidecar(3, exposure)));
+            assert!(!selection.sync(Some("moved.cr3"), &sidecar(1, exposure)));
         }
-        assert!(!selection.sync(Some("fresh.cr3"), &sidecar(3, -4.0)));
+        assert!(!selection.sync(Some("fresh.cr3"), &sidecar(1, -4.0)));
         let current = selection.bind_input(Some(&legacy));
         assert_eq!(current.recipe.exposure_ev, 2.0);
-        assert_eq!(current.version, ProcessVersion::V3);
-        assert!(selection.sync(Some("moved.cr3"), &sidecar(3, 0.5)));
+        assert_eq!(current.version, ProcessVersion::V1);
+        assert!(selection.sync(Some("moved.cr3"), &sidecar(1, 0.5)));
         assert_eq!(selection.bind_input(None).recipe.exposure_ev, 0.5);
     }
 }

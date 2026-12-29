@@ -418,13 +418,10 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   let pixel = vec2<i32>(i32(global_id.x), i32(global_id.y));
   let camera_color = max(dual_demosaic_raw_bayer_2x2(pixel), vec3<f32>(0.0, 0.0, 0.0));
 
-  var metadata = 1.0;
-  if (development_parameters.process_version >= 3u) {
-    metadata = 0.0;
-    if (max(max(camera_color.r, camera_color.g), camera_color.b) >= 0.965) {
-      // Three bytes fit exactly in the unused f32 component of camera RGB.
-      metadata = f32(pack4x8unorm(vec4<f32>(channel_clipping(pixel), 0.0)));
-    }
+  var metadata = 0.0;
+  if (max(max(camera_color.r, camera_color.g), camera_color.b) >= 0.965) {
+    // Three bytes fit exactly in the unused f32 component of camera RGB.
+    metadata = f32(pack4x8unorm(vec4<f32>(channel_clipping(pixel), 0.0)));
   }
   textureStore(output_texture, pixel, vec4<f32>(camera_color, metadata));
 }

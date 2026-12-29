@@ -125,13 +125,10 @@ fn scene_chroma_preserves_hue_lightness_and_hdr_scale_before_display() -> Result
     graph.set_recipe(
         &gpu.device,
         &gpu.queue,
-        &EditRecipe {
-            saturation: -100.0,
-            ..Default::default()
-        },
-        ProcessVersion::V2,
+        &EditRecipe::default(),
+        ProcessVersion::V1,
     );
-    // V2 applies chroma in the display transform.
+    // Returning to neutral must clear the retained scene edit.
     assert_eq!(super::read_working(&gpu, &graph)?, swatches);
     Ok(())
 }
@@ -171,7 +168,7 @@ fn photographic_view_keeps_smooth_blue_hue_and_chroma_ramps_continuous() -> Resu
             vibrance: amount,
             ..Default::default()
         };
-        graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V3);
+        graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V1);
         let image = graph.read_display_output(
             &gpu.device,
             &gpu.queue,
@@ -210,7 +207,7 @@ fn photographic_view_keeps_the_yellow_reflection_chromatic() -> Result<()> {
             vibrance: amount,
             ..Default::default()
         };
-        graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V3);
+        graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V1);
         let image = graph.read_display_output(
             &gpu.device,
             &gpu.queue,

@@ -55,7 +55,7 @@ fn temperature_and_tint_have_consistent_directions_and_respect_recovery_and_alph
     for raw in [true, false] {
         let input = gray_wedge(raw);
         let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
-        graph.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V3);
+        graph.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
         let original = tonal_tests::read_working(&gpu, &graph).unwrap();
         let original_gains = graph.camera_white_balance();
         assert_eq!(original_gains.is_some(), raw);
@@ -74,7 +74,7 @@ fn temperature_and_tint_have_consistent_directions_and_respect_recovery_and_alph
                 tint,
                 ..Default::default()
             };
-            graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V3);
+            graph.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V1);
             let pixels = tonal_tests::read_working(&gpu, &graph).unwrap();
             let [r, g, b, alpha] = pixels[16 * 96 + 20];
             assert_eq!(alpha, original[16 * 96 + 20][3]);
@@ -109,7 +109,7 @@ fn temperature_and_tint_have_consistent_directions_and_respect_recovery_and_alph
             &gpu.device,
             &gpu.queue,
             &EditRecipe::default(),
-            ProcessVersion::V3,
+            ProcessVersion::V1,
         );
         assert_eq!(tonal_tests::read_working(&gpu, &graph).unwrap(), original);
         assert_eq!(graph.camera_white_balance(), original_gains);
@@ -128,7 +128,7 @@ fn retained_color_luminance_and_clipping_match_a_cold_graph() {
     for raw in [true, false] {
         let input = gray_wedge(raw);
         let mut retained = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
-        retained.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V3);
+        retained.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
         let recipe = EditRecipe {
             temperature: 45.0,
             tint: -15.0,
@@ -137,7 +137,7 @@ fn retained_color_luminance_and_clipping_match_a_cold_graph() {
             shadows: 40.0,
             ..Default::default()
         };
-        retained.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V3);
+        retained.set_recipe(&gpu.device, &gpu.queue, &recipe, ProcessVersion::V1);
         assert!(retained.guidance_ready);
         let tones = tonal_tests::read_working(&gpu, &retained).unwrap();
         let without_chroma = read(&retained);
@@ -146,13 +146,13 @@ fn retained_color_luminance_and_clipping_match_a_cold_graph() {
             saturation: 35.0,
             ..recipe.clone()
         };
-        retained.set_recipe(&gpu.device, &gpu.queue, &color, ProcessVersion::V3);
+        retained.set_recipe(&gpu.device, &gpu.queue, &color, ProcessVersion::V1);
         let colored = tonal_tests::read_working(&gpu, &retained).unwrap();
         assert_ne!(colored, tones);
         assert_ne!(read(&retained), without_chroma);
         let mut cold = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
-        cold.set_recipe(&gpu.device, &gpu.queue, &color, ProcessVersion::V3);
-        cold.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V3);
+        cold.set_recipe(&gpu.device, &gpu.queue, &color, ProcessVersion::V1);
+        cold.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
         assert_eq!(colored, tonal_tests::read_working(&gpu, &cold).unwrap());
         assert_eq!(read(&retained), read(&cold));
         let different_white = EditRecipe {
@@ -163,26 +163,21 @@ fn retained_color_luminance_and_clipping_match_a_cold_graph() {
             &gpu.device,
             &gpu.queue,
             &different_white,
-            ProcessVersion::V3,
+            ProcessVersion::V1,
         );
         cold.set_recipe(
             &gpu.device,
             &gpu.queue,
             &different_white,
-            ProcessVersion::V3,
+            ProcessVersion::V1,
         );
-        cold.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V3);
+        cold.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
         assert_eq!(read(&retained), read(&cold));
-        for version in [ProcessVersion::V2, ProcessVersion::V3] {
-            retained.set_recipe(&gpu.device, &gpu.queue, &different_white, version);
-            cold.set_input(&gpu.device, &gpu.queue, &input, version);
-            assert_eq!(read(&retained), read(&cold));
-        }
         retained.set_recipe(
             &gpu.device,
             &gpu.queue,
             &EditRecipe::default(),
-            ProcessVersion::V3,
+            ProcessVersion::V1,
         );
         assert!(!retained.guidance_ready);
     }
@@ -256,8 +251,8 @@ fn presets_auto_and_picked_neutral_use_the_retained_source() {
         let mut previous_auto = None;
         for cast in [[0.17, 0.22, 0.14], [0.16, 0.18, 0.24]] {
             let image = neutral_card_scene(raw, cast);
-            graph.set_recipe(d, q, &EditRecipe::default(), ProcessVersion::V3);
-            graph.set_input(d, q, &image, ProcessVersion::V3);
+            graph.set_recipe(d, q, &EditRecipe::default(), ProcessVersion::V1);
+            graph.set_input(d, q, &image, ProcessVersion::V1);
             let original = tonal_tests::read_working(&gpu, &graph).unwrap();
             let shot = graph.white_balance_inspection();
             assert_eq!(shot.mode, WhiteBalanceMode::AsShot);
@@ -268,7 +263,7 @@ fn presets_auto_and_picked_neutral_use_the_retained_source() {
                 tint: -15.,
                 ..Default::default()
             };
-            graph.set_recipe(d, q, &as_shot, ProcessVersion::V3);
+            graph.set_recipe(d, q, &as_shot, ProcessVersion::V1);
             assert_eq!(tonal_tests::read_working(&gpu, &graph).unwrap(), original);
             let picked = graph.solve_white_balance_sample(cast).unwrap();
             let auto = EditRecipe {
@@ -284,25 +279,20 @@ fn presets_auto_and_picked_neutral_use_the_retained_source() {
                 assert!((proposed.kelvin - last as f32).abs() > 200.);
             }
             previous_auto = Some(proposed.kelvin);
-            for (version, selection) in [
-                (ProcessVersion::V3, WhiteBalance::Auto),
-                (ProcessVersion::V2, picked),
-                (ProcessVersion::V3, WhiteBalance::Tungsten),
-                (ProcessVersion::V3, WhiteBalance::Shade),
-                (
-                    ProcessVersion::V3,
-                    WhiteBalance::Custom {
-                        kelvin: 2000.0,
-                        tint: 150.0,
-                    },
-                ),
-                (
-                    ProcessVersion::V3,
-                    WhiteBalance::Custom {
-                        kelvin: 50000.0,
-                        tint: -150.0,
-                    },
-                ),
+            let version = ProcessVersion::V1;
+            for selection in [
+                WhiteBalance::Auto,
+                picked,
+                WhiteBalance::Tungsten,
+                WhiteBalance::Shade,
+                WhiteBalance::Custom {
+                    kelvin: 2000.0,
+                    tint: 150.0,
+                },
+                WhiteBalance::Custom {
+                    kelvin: 50000.0,
+                    tint: -150.0,
+                },
             ] {
                 let recipe = EditRecipe {
                     white_balance: Some(selection),
@@ -312,7 +302,7 @@ fn presets_auto_and_picked_neutral_use_the_retained_source() {
                 let linear = tonal_tests::read_working(&gpu, &graph).unwrap();
                 let current = graph.white_balance_inspection();
                 assert_eq!(current.mode, selection.mode());
-                if raw && version == ProcessVersion::V3 {
+                if raw {
                     let plateau = linear[20 * 80 + 76];
                     assert!(
                         plateau[0] > 0.1

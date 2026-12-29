@@ -50,7 +50,7 @@ export const TOOLS = [
             ),
             white_balance: {
               description:
-                "Copy the current absolute WB to retain it. Use null for legacy relative temperature and tint.",
+                "Copy the current absolute WB to retain it. Omission or null uses source-relative warmth and tint.",
               anyOf: [
                 { type: "null" },
                 {

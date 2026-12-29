@@ -58,7 +58,7 @@ export function useLiveScope(kind: ScopeKind, active: boolean) {
   const version = sidecar?.process_version;
   const source = useMemo<Source | null>(
     () =>
-      path && (version === 2 || version === 3)
+      path && version === 1
         ? { path, processVersion: version, kind }
         : null,
     [path, version, kind],

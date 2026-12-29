@@ -46,22 +46,21 @@ fn gamut_scope_pairs_signed_raster_and_actual_display_pixels_across_edits() -> R
         .features()
         .contains(wgpu::Features::FLOAT32_FILTERABLE));
     let mut graph = ImageProcessingGraph::new(device, queue);
-    graph.set_input(device, queue, &raster(), ProcessVersion::V3);
+    graph.set_input(device, queue, &raster(), ProcessVersion::V1);
     let edited = EditRecipe {
         exposure_ev: 2.0,
         saturation: 100.0,
         ..Default::default()
     };
-    graph.set_recipe(device, queue, &edited, ProcessVersion::V3);
+    graph.set_recipe(device, queue, &edited, ProcessVersion::V1);
     assert!(graph.gamut_sampler.get().is_none());
     let neutral = EditRecipe::default();
-    assert!(graph.matches_recipe(None, ProcessVersion::V3));
-    assert!(graph.matches_recipe(Some(&edited), ProcessVersion::V3));
-    assert!(!graph.matches_recipe(Some(&neutral), ProcessVersion::V3));
-    assert!(!graph.matches_recipe(None, ProcessVersion::V2));
+    assert!(graph.matches_recipe(None, ProcessVersion::V1));
+    assert!(graph.matches_recipe(Some(&edited), ProcessVersion::V1));
+    assert!(!graph.matches_recipe(Some(&neutral), ProcessVersion::V1));
     let first = graph.enqueue_gamut_scope(device, queue, "image.png");
     let output = graph.read_display_output(device, queue, &RenderSettings::default())?;
-    graph.set_recipe(device, queue, &neutral, ProcessVersion::V2);
+    graph.set_recipe(device, queue, &neutral, ProcessVersion::V1);
     let second = graph
         .enqueue_gamut_scope(device, queue, "image.png")
         .finish()?;
@@ -71,9 +70,9 @@ fn gamut_scope_pairs_signed_raster_and_actual_display_pixels_across_edits() -> R
     assert_eq!((first.source_width, first.source_height), (128, 2));
     assert_eq!((first.grid_width, first.grid_height), (64, 2));
     assert_eq!(first.samples.len(), 127);
-    assert_eq!(first.process_version, ProcessVersion::V3);
+    assert_eq!(first.process_version, ProcessVersion::V1);
     assert_eq!(first.recipe, edited);
-    assert_eq!(second.process_version, ProcessVersion::V2);
+    assert_eq!(second.process_version, ProcessVersion::V1);
     assert_eq!(second.recipe, neutral);
     assert!((first.samples[0][0] / second.samples[0][0] - 4.0).abs() < 0.003);
     let red = first.samples[1];
@@ -103,7 +102,7 @@ fn gamut_scope_pairs_signed_raster_and_actual_display_pixels_across_edits() -> R
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
-fn gamut_scope_raw_uses_the_adjusted_checkpoint_of_each_process_version() -> Result<()> {
+fn gamut_scope_raw_uses_the_adjusted_checkpoint_with_base_exposure() -> Result<()> {
     let gpu = GpuContext::new()?;
     let (device, queue) = (&gpu.device, &gpu.queue);
     let dimensions = ImageDimensions::new(16, 12)?;
@@ -122,32 +121,29 @@ fn gamut_scope_raw_uses_the_adjusted_checkpoint_of_each_process_version() -> Res
         SourceMetadata::default(),
     );
     let mut graph = ImageProcessingGraph::new(device, queue);
-    graph.set_input(device, queue, &input, ProcessVersion::V3);
-    for (version, exposure_factor) in [
-        (ProcessVersion::V3, 2.0_f32.powf(0.65)),
-        (ProcessVersion::V2, 1.0),
-    ] {
-        graph.set_recipe(device, queue, &EditRecipe::default(), version);
-        let sample = graph
-            .enqueue_gamut_scope(device, queue, "image.dng")
-            .finish()?;
-        assert_eq!(sample.source_kind, "RAW");
-        assert_eq!(sample.process_version, version);
-        assert_eq!((sample.grid_width, sample.grid_height), (16, 12));
-        assert_eq!(sample.samples.len(), 16 * 12);
-        let output = graph.read_display_output(device, queue, &RenderSettings::default())?;
-        let [r, g, b, dr, dg, db, alpha] = sample.samples[8 + 6 * 16];
-        assert!(
-            [r, g, b]
-                .into_iter()
-                .all(|v| (v - 0.18 * exposure_factor).abs() < 0.001),
-            "adjusted {version:?} {r} {g} {b}"
-        );
-        assert_eq!(
-            [encoded(dr), encoded(dg), encoded(db), 255],
-            output.get_pixel(8, 6).0
-        );
-        assert_eq!(alpha, 1.0);
-    }
+    graph.set_input(device, queue, &input, ProcessVersion::V1);
+    let version = ProcessVersion::V1;
+    let exposure_factor = 2.0_f32.powf(0.65);
+    graph.set_recipe(device, queue, &EditRecipe::default(), version);
+    let sample = graph
+        .enqueue_gamut_scope(device, queue, "image.dng")
+        .finish()?;
+    assert_eq!(sample.source_kind, "RAW");
+    assert_eq!(sample.process_version, version);
+    assert_eq!((sample.grid_width, sample.grid_height), (16, 12));
+    assert_eq!(sample.samples.len(), 16 * 12);
+    let output = graph.read_display_output(device, queue, &RenderSettings::default())?;
+    let [r, g, b, dr, dg, db, alpha] = sample.samples[8 + 6 * 16];
+    assert!(
+        [r, g, b]
+            .into_iter()
+            .all(|v| (v - 0.18 * exposure_factor).abs() < 0.001),
+        "adjusted {version:?} {r} {g} {b}"
+    );
+    assert_eq!(
+        [encoded(dr), encoded(dg), encoded(db), 255],
+        output.get_pixel(8, 6).0
+    );
+    assert_eq!(alpha, 1.0);
     Ok(())
 }

@@ -32,14 +32,11 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   let pixel = vec2<i32>(i32(global_id.x), i32(global_id.y));
   let sample = textureLoad(source_texture, pixel, 0);
   var white_balanced_camera_color = sample.rgb * development_parameters.white_balance.xyz;
-  if (development_parameters.process_version >= 3u && sample.a > 0.0) {
+  if (sample.a > 0.0) {
     let clipping = unpack4x8unorm(u32(sample.a)).rgb;
     white_balanced_camera_color = recover_clipped_channels(white_balanced_camera_color, clipping);
   }
-  var working_color = camera_to_working_space(white_balanced_camera_color);
-  if (development_parameters.process_version < 3u) {
-    working_color = max(working_color, vec3<f32>(0.0));
-  }
+  let working_color = camera_to_working_space(white_balanced_camera_color);
 
   textureStore(output_texture, pixel, vec4<f32>(working_color, 1.0));
 }

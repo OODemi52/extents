@@ -183,12 +183,8 @@ impl ImageProcessingGraph {
     ) {
         self.source_texture
             .update(device, queue, texels, width, height);
-        self.development_parameters_buffer.set_source(
-            queue,
-            development_parameters,
-            self.process_version,
-            &self.recipe,
-        );
+        self.development_parameters_buffer
+            .set_source(queue, development_parameters, &self.recipe);
         self.development_output_texture
             .resize_empty(device, width, height);
         self.adjustment_output_texture
@@ -203,7 +199,7 @@ impl ImageProcessingGraph {
     }
 
     pub(in crate::renderer) fn base_exposure_ev(&self) -> f32 {
-        self.output_transform.base_exposure_ev(self.process_version)
+        self.output_transform.base_exposure_ev()
     }
 
     pub(in crate::renderer) fn camera_white_balance(&self) -> Option<[f32; 3]> {
@@ -244,18 +240,11 @@ impl ImageProcessingGraph {
             || (recipe.white_balance.is_none()
                 && (self.recipe.temperature != recipe.temperature
                     || self.recipe.tint != recipe.tint));
-        let raw_version_changed = self.process_version != version
-            && self.development_stage.development_source() == DevelopmentSource::RawBayer2x2;
         self.recipe = recipe.clone();
         self.process_version = version;
         let adjustments_changed = self.configure_output_transform(queue);
-        if white_changed || raw_version_changed {
-            self.development_parameters_buffer
-                .update(queue, version, recipe);
-            if raw_version_changed {
-                self.run_full_graph(device, queue);
-                return;
-            }
+        if white_changed {
+            self.development_parameters_buffer.update(queue, recipe);
             self.guidance_ready = false;
             self.development_stage.run_color(
                 device,
@@ -296,16 +285,13 @@ impl ImageProcessingGraph {
         let base_exposure_ev = self.base_exposure_ev();
         let parameters = OutputTransformParameters::from_output_transform(
             self.output_transform.display_intent().graph_value(),
-            base_exposure_ev,
-            self.process_version,
-            &self.recipe,
         );
 
         self.output_transform_parameters_buffer
             .update(queue, parameters);
         self.adjustment_parameters_buffer.update(
             queue,
-            AdjustmentParameters::from_recipe(&self.recipe, base_exposure_ev, self.process_version),
+            AdjustmentParameters::from_recipe(&self.recipe, base_exposure_ev),
         )
     }
 

@@ -163,7 +163,7 @@ export function createMcpServer(service) {
     "render_candidate",
     {
       description:
-        "Render the ten numeric settings and optional white_balance on the retained source. Omitting white_balance keeps the saved mode. Null selects relative temperature and tint. Returns the applied recipe and PNG.",
+        "Render the ten numeric settings and optional white_balance on the retained source. Omission or null selects source-relative warmth and tint. Copy the current white_balance to keep it. Returns the applied recipe and PNG.",
       inputSchema: {
         image_id: imageId,
         recipe,

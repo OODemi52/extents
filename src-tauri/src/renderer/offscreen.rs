@@ -145,7 +145,7 @@ impl OffscreenImage {
             process_version,
             development_source: development.label().to_string(),
             display_intent: output.display_intent().label().to_string(),
-            base_exposure_ev: Some(output.base_exposure_ev(process_version)),
+            base_exposure_ev: Some(output.base_exposure_ev()),
             user_exposure_ev: 0.0,
             camera_white_balance: None,
             white_balance: None,

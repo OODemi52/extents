@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(try_from = "u32", into = "u32")]
 #[repr(u32)]
 pub enum ProcessVersion {
-    V2 = 2,
     #[default]
-    V3 = 3,
+    V1 = 1,
 }
 
 // Read a saved version number and check that Extents supports it.
@@ -16,10 +15,7 @@ impl TryFrom<u32> for ProcessVersion {
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         match value {
-            // The original exposure-only recipe renders identically under v2
-            // with its five missing controls defaulted to zero.
-            1 | 2 => Ok(Self::V2),
-            3 => Ok(Self::V3),
+            1 => Ok(Self::V1),
             _ => Err(format!("unsupported process version {value}")),
         }
     }

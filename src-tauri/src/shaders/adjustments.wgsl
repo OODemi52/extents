@@ -31,31 +31,7 @@ fn guide_at(pixel: vec2<i32>, source_size: vec2<u32>) -> vec2<f32> {
   return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 
-// A monotone analytic global curve. Derivatives of the white tail and black
-// endpoint remain positive throughout the documented [-100,100] controls.
-fn global_luminance(value: f32) -> f32 {
-  let controls = adjustment_parameters.tones.xyz;
-  var y = value;
-  if (controls.x != 0.0 && y > 0.0) {
-    let slope = exp2(0.75*controls.x);
-    y = MIDDLE_GRAY * exp2(clamp(log2(y/MIDDLE_GRAY)*slope,-120.0,120.0));
-  }
-  if (controls.y != 0.0) {
-    let white_gain = exp2(2.0*controls.y);
-    y *= 1.0 + (white_gain-1.0)*(y/(y+4.0*MIDDLE_GRAY));
-  }
-  if (controls.z != 0.0) {
-    let knee = MIDDLE_GRAY/4.0;
-    y = max(0.0, y + (MIDDLE_GRAY/8.0)*controls.z*knee/(y+knee));
-  }
-  return y;
-}
-
-fn apply_exposure(color: vec3<f32>, exposure_ev: f32) -> vec3<f32> {
-  return color * exp2(exposure_ev);
-}
-
-// All v3 gains are exposure offsets in stops. The contrast function changes
+// All gains are exposure offsets in stops. The contrast function changes
 // the slope around middle gray and tends back to zero offset in both tails.
 fn global_tone_ev(zone: f32, controls: vec3<f32>) -> f32 {
   let distance = zone / 2.5;
@@ -86,7 +62,7 @@ fn scale_scene_color(color: vec3<f32>, gain_ev: f32) -> vec3<f32> {
     return color;
   }
   if (abs(gain_ev) <= 32.0 && peak < exp2(88.0)) {
-    return apply_exposure(color, gain_ev);
+    return color * exp2(gain_ev);
   }
   // The recipe also admits extreme exposures. Scale the peak in log space
   // and leave exponent headroom for chroma and the output matrix.
@@ -130,37 +106,7 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
   let pixel = vec2<i32>(i32(global_id.x), i32(global_id.y));
   let source_color = textureLoad(source_texture, pixel, 0);
-  if (adjustment_parameters.tones.w >= 3.0) {
-    let exposed = photographic_adjustments(source_color.rgb, pixel, output_size);
-    let adjusted_color = scene_chroma(exposed, adjustment_parameters.chroma.x, adjustment_parameters.chroma.y);
-    textureStore(output_texture, pixel, vec4<f32>(adjusted_color, source_color.a));
-    return;
-  }
-
-  // Versions 1 and 2 use the original guided gains and global curves.
-  var adjusted_color = apply_exposure(source_color.rgb, adjustment_parameters.exposure.x);
-  let exposure = adjustment_parameters.exposure;
-  if (exposure.z != 0.0 || exposure.w != 0.0) {
-    let luminance = dot(source_color.rgb,vec3<f32>(0.2627,0.6780,0.0593));
-    let log_luminance = log2(max(luminance,exp2(-24.0)));
-    let ab = guide_at(pixel, output_size);
-    let zone = ab.x*log_luminance + ab.y + exposure.x + exposure.y - log2(MIDDLE_GRAY);
-    let shadow_weight = 1.0-smoothstep(-4.0,0.0,zone);
-    let highlight_weight = smoothstep(0.0,4.0,zone);
-    let correction_ev = 2.0*(exposure.w*shadow_weight + exposure.z*highlight_weight);
-    adjusted_color *= exp2(correction_ev);
-  }
-  if (any(adjustment_parameters.tones.xyz != vec3<f32>(0.0))) {
-    let baseline = exp2(exposure.y);
-    let luminance = dot(adjusted_color,vec3<f32>(0.2627,0.6780,0.0593))*baseline;
-    let mapped = global_luminance(luminance);
-    if (luminance > 0.0) {
-      adjusted_color *= mapped/luminance;
-    } else {
-      // Positive Blacks intentionally lifts exact black to a neutral floor.
-      adjusted_color = vec3<f32>(mapped/baseline);
-    }
-  }
-
+  let exposed = photographic_adjustments(source_color.rgb, pixel, output_size);
+  let adjusted_color = scene_chroma(exposed, adjustment_parameters.chroma.x, adjustment_parameters.chroma.y);
   textureStore(output_texture, pixel, vec4<f32>(adjusted_color, source_color.a));
 }

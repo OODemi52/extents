@@ -14,8 +14,8 @@ export const RECIPE_FIELD_DESCRIPTIONS = {
   whites: "Adjusts the bright end of the tonal range.",
   blacks: "Adjusts the dark end of the tonal range.",
   temperature:
-    "Legacy warmth relative to the as-shot RAW or encoded raster white balance. Applies without an absolute white_balance. Positive is warmer, negative is cooler.",
-  tint: "Legacy tint relative to the source white balance. Applies without an absolute white_balance. Positive adds magenta, negative adds green.",
+    "Warmth relative to the as-shot RAW or encoded raster white balance. Applies without an absolute white_balance. Positive is warmer, negative is cooler.",
+  tint: "Tint relative to the source white balance. Applies without an absolute white_balance. Positive adds magenta, negative adds green.",
   saturation: "Overall color intensity. At -100, the output is grayscale.",
   vibrance:
     "Preferentially changes muted colors. Positive values increase their intensity.",
@@ -59,7 +59,7 @@ function validateWhiteBalance(white) {
 }
 
 export const RAW_HIGHLIGHT_NOTE =
-  "Process version 3 uses surviving Bayer RAW measurements to estimate partially clipped highlight colors. Detail lost in every channel cannot be recovered.";
+  "Process 1 uses surviving Bayer RAW measurements to estimate partially clipped highlight colors. Detail lost in every channel cannot be recovered.";
 
 export function validateRecipe(recipe) {
   if (!recipe || typeof recipe !== "object" || Array.isArray(recipe)) {
@@ -254,19 +254,11 @@ export class CliEditor {
     if (!this.revision?.source)
       throw new Error("Render the photo before saving an edit");
     const recipe = validateRecipe(preview.recipe);
-    // An older rendered preview can still be selected after saving an absolute WB.
-    // Pin its legacy mode explicitly so replacement restores that exact preview.
-    const savedWhite =
-      current.bytes && JSON.parse(current.bytes).recipe?.white_balance;
-    const replacement =
-      !Object.hasOwn(recipe, "white_balance") && savedWhite
-        ? { ...recipe, white_balance: null }
-        : recipe;
     const recipePath = join(
       this.directory,
       `save-${String(++this.saveCount).padStart(3, "0")}-recipe.json`,
     );
-    await writeFile(recipePath, JSON.stringify(replacement, null, 2) + "\n", {
+    await writeFile(recipePath, JSON.stringify(recipe, null, 2) + "\n", {
       flag: "wx",
     });
     signal?.throwIfAborted();
