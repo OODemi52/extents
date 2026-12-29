@@ -127,7 +127,10 @@ test("MCP discovery advertises four tools with complete recipe schemas and image
   const schema = tools.find((tool) => tool.name === "render_candidate")
     .inputSchema.properties.recipe;
   assert.deepEqual(new Set(schema.required), new Set(Object.keys(neutral)));
-  assert.ok(schema.properties.white_balance);
+  assert.match(
+    schema.properties.white_balance.description,
+    /Omission or null resets white balance to the source/,
+  );
   for (const field of ["temperature", "tint", "saturation", "vibrance"]) {
     assert.equal(schema.properties[field].minimum, -100);
     assert.equal(schema.properties[field].maximum, 100);

@@ -19,7 +19,8 @@ const USAGE = `Usage: node scripts/extents-mcp.mjs [--cli <binary>] [--output-di
 
 Local stdio MCP server: open_image, inspect_image, render_candidate, save_candidate.
 Keeps one source loaded per connection. Opening another image releases the previous one.
-Only save_candidate changes a sidecar; renders never overwrite the source or existing PNGs.
+Only save_candidate changes a sidecar. Run with --no-save for proposals only.
+Use a trusted client. Replies include rendered previews, source paths and artifact paths.
 Keep externally edited images inactive in the desktop; reselect them after saving.
 No model/API key is needed: the connecting agent supplies the model.
 Stdout is reserved for MCP messages. Artifacts and diagnostics go to stderr/files.
@@ -94,7 +95,7 @@ export function createMcpServer(service) {
         .nullable()
         .optional()
         .describe(
-          "Omit to retain the source mode. A preset or custom Kelvin/tint selects absolute WB. Null restores the relative sliders.",
+          "Copy the current white_balance to keep a preset or custom Kelvin and tint. Omission or null resets white balance to the source with relative warmth and tint.",
         ),
     })
     .strict();
