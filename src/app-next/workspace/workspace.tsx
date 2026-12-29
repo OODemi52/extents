@@ -21,8 +21,10 @@ const InspectorLayout = lazy(() =>
 );
 
 export const PhotoWorkspace = memo(function PhotoWorkspace({
+  frostFrame,
   onPickFolder,
 }: {
+  frostFrame: React.RefObject<HTMLElement | null> | null;
   onPickFolder: () => void;
 }) {
   const layout = useLayoutStore((state) => state.activeLayout);
@@ -58,6 +60,7 @@ export const PhotoWorkspace = memo(function PhotoWorkspace({
           inert={grid || inspector || undefined}
         >
           <InteractionViewport
+            frostFrame={frostFrame}
             rendererActive={!grid && !inspector}
             showFilters={false}
             onPickFolder={onPickFolder}

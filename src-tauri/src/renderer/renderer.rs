@@ -11,7 +11,7 @@ use super::processing_graph::{ImageProcessingGraph, PendingScope};
 use super::schedule::{RenderSchedule, RenderState};
 use super::source_recipe::{RenderRecipe, SourceRecipe};
 use super::viewer::Viewer;
-use super::FrameOpening;
+use super::{FrameOpening, PresentationFrame, Viewport};
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
 use anyhow::Result;
@@ -32,6 +32,9 @@ pub struct Renderer {
     has_image: bool,
     full_source_path: Option<String>,
     presentation_suspended: bool,
+    frame: Option<PresentationFrame>,
+    measured_viewport: Viewport,
+    manual: bool,
     opening: Option<FrameOpening>,
 }
 
@@ -76,6 +79,9 @@ impl Renderer {
             has_image: false,
             full_source_path: None,
             presentation_suspended: false,
+            frame: None,
+            measured_viewport: Viewport::default(),
+            manual: false,
             opening: None,
         };
 
@@ -141,6 +147,7 @@ impl Renderer {
             return;
         }
         self.surface.resize(&self.gpu, new_width, new_height);
+        self.apply_layout();
         self.update_vertices();
         self.refresh_texture_inspection();
         self.render();
@@ -325,10 +332,14 @@ impl Renderer {
         self.render();
     }
 
-    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32) {
+    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32, manual: bool) {
+        self.manual = manual;
         self.viewer.update_user_transform(scale, offset_x, offset_y);
-
-        self.apply_transform();
+        if self.apply_layout() {
+            self.update_vertices();
+        } else {
+            self.apply_transform();
+        }
     }
 
     fn display_checkboard(&mut self, enabled: bool) {
@@ -340,7 +351,8 @@ impl Renderer {
     }
 
     pub fn update_proxy_viewport(&mut self, x: f32, y: f32, width: f32, height: f32) {
-        self.viewer.update_viewport(x, y, width, height);
+        self.measured_viewport = Viewport::measured(x, y, width, height);
+        self.viewer.update_viewport(self.measured_viewport);
     }
 
     pub fn set_clipping_preview(&mut self, shadows: bool, highlights: bool) {
@@ -349,9 +361,46 @@ impl Renderer {
         self.render();
     }
 
-    pub fn set_frame_opening(&mut self, bounds: Option<FrameOpening>) {
-        self.opening = bounds;
-        self.display_resources.set_opening(&self.gpu.queue, bounds);
+    fn apply_layout(&mut self) -> bool {
+        let Some(frame) = self.frame else {
+            return false;
+        };
+        let surface = [self.surface.width(), self.surface.height()];
+        let viewport = frame.viewport_for(self.measured_viewport, surface, self.manual);
+        let moved = self.viewer.update_viewport(viewport);
+        let opening = frame.opening_for(surface);
+        if self.opening == opening {
+            return moved;
+        }
+        self.opening = opening;
+        self.display_resources.set_opening(&self.gpu.queue, opening);
+        true
+    }
+
+    pub(super) fn set_frame_opening(&mut self, frame: PresentationFrame) {
+        self.frame = Some(frame);
+        self.apply_layout();
+    }
+
+    pub(super) fn present_viewport(
+        &mut self,
+        frame: PresentationFrame,
+        viewport: Viewport,
+        manual: bool,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) {
+        self.frame = Some(frame);
+        self.measured_viewport = viewport;
+        self.manual = manual;
+        let moved = self.apply_layout();
+        let transformed = self.viewer.update_user_transform(scale, offset_x, offset_y);
+        let resumed = self.set_presentation_suspended(false);
+        if moved || transformed || resumed {
+            self.update_vertices();
+            self.render();
+        }
     }
 
     pub fn should_render(&self) -> bool {

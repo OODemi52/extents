@@ -19,16 +19,20 @@ import { TreeNode } from "./file-system";
 import { CacheType } from "./settings";
 import { EditRecipe, Sidecar, WhiteBalance } from "./sidecar";
 
+/** WebKit's frame and the physical surface it was measured against. */
+export type PresentationFrame = {
+  surface: [width: number, height: number];
+  opening: {
+    rect: [left: number, top: number, right: number, bottom: number];
+    radius: number;
+  } | null;
+};
+
 export interface CommandArgs {
   get_display_scope: DisplayScopeRequest & { packed?: boolean };
   get_gamut_scope: GamutScopeRequest & { packed?: boolean };
   get_source_white_balance: { path: string; recipe: EditRecipe };
-  set_frame_opening: {
-    bounds: {
-      rect: [left: number, top: number, right: number, bottom: number];
-      radius: number;
-    } | null;
-  };
+  set_frame_opening: { frame: PresentationFrame };
   set_clipping_preview: { shadows: boolean; highlights: boolean };
   pick_white_balance: { path: string; x: number; y: number };
   get_home_dir: null;
@@ -55,7 +59,12 @@ export interface CommandArgs {
     requestId: number;
   };
   update_viewport: { x: number; y: number; width: number; height: number };
-  update_transform: { scale: number; offsetX: number; offsetY: number };
+  update_transform: {
+    scale: number;
+    offsetX: number;
+    offsetY: number;
+    manual: boolean;
+  };
   render_frame: null;
   should_render_frame: null;
   get_renderer_inspection: null;
@@ -84,6 +93,8 @@ export interface CommandArgs {
   resume_renderer_presentation: {
     path: string;
     requestId: number;
+    frame: PresentationFrame;
+    manual: boolean;
     x: number;
     y: number;
     width: number;

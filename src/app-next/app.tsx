@@ -1,8 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { MotionConfig } from "framer-motion";
 
 import { SHELL_VARIANT } from "./experiment";
-import { useFrameOpening } from "./hooks/use-frame-opening";
 import { ShellTitleBar } from "./shell/title-bar";
 import { StatusBar } from "./shell/status-bar";
 import { ToolRail } from "./shell/tool-rail";
@@ -38,7 +37,7 @@ export default function NextApp() {
   const settingsOpen = useSettingsStore((state) => state.isSettingsModalOpen);
   const { material } = useFrameMaterial();
   const frame = layout === "detail" ? material : "solid";
-  const workspace = useFrameOpening(frame === "frost");
+  const workspace = useRef<HTMLElement>(null);
   const { openFolder } = useFolderScanner();
   const pickFolder = useCallback(() => {
     void openFolder(null, "picker");
@@ -76,7 +75,10 @@ export default function NextApp() {
             aria-label="Photographic workspace"
             className="next-main"
           >
-            <PhotoWorkspace onPickFolder={pickFolder} />
+            <PhotoWorkspace
+              frostFrame={frame === "frost" ? workspace : null}
+              onPickFolder={pickFolder}
+            />
           </main>
           <ContextPanel />
           <ToolRail />

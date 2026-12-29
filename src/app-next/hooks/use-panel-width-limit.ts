@@ -8,12 +8,11 @@ const subscribe = (listener: () => void) => {
   return () => window.removeEventListener("resize", listener);
 };
 
-const getViewportWidth = () => window.innerWidth;
-
 export function usePanelWidthLimit(maxWidth: number, minWidth: number) {
-  // Window resizing changes the budget; panel animations do not.
-  const viewportWidth = useSyncExternalStore(subscribe, getViewportWidth);
-  const budget = Math.floor((viewportWidth - MIN_WORKSPACE_WIDTH) / 2);
+  // A resize only needs to re-render a panel when its size limit changes.
+  return useSyncExternalStore(subscribe, () => {
+    const budget = Math.floor((window.innerWidth - MIN_WORKSPACE_WIDTH) / 2);
 
-  return Math.min(maxWidth, Math.max(minWidth, budget));
+    return Math.min(maxWidth, Math.max(minWidth, budget));
+  });
 }

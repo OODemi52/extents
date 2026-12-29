@@ -435,36 +435,18 @@
 
 .next-app[data-shell="unified"] .next-tool-target {
   position: absolute;
-  right: 8px;
+  right: 12px;
   width: 40px;
   height: 40px;
   pointer-events: auto;
 }
 
-/* Closed tools sit inside the aperture's 56 px header and 44 px footer. */
+/* Keep both hit targets in the header and footer as the panel slides. */
 .next-app[data-shell="unified"] .next-tool-target-edit {
-  top: 64px;
-}
-
-.next-app[data-shell="unified"] .next-tool-target-info {
-  bottom: 52px;
-}
-
-.next-app[data-shell="unified"]
-  .next-tool-rail[data-panel-open]
-  .next-tool-target {
-  right: 12px;
-}
-
-.next-app[data-shell="unified"]
-  .next-tool-rail[data-panel-open]
-  .next-tool-target-edit {
   top: 8px;
 }
 
-.next-app[data-shell="unified"]
-  .next-tool-rail[data-panel-open]
-  .next-tool-target-info {
+.next-app[data-shell="unified"] .next-tool-target-info {
   bottom: 2px;
 }
 

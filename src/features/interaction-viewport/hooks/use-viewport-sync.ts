@@ -2,6 +2,7 @@ import type {
   ImageTransform,
   ImageTransformMode,
 } from "@/store/transform-store";
+import type { PresentationFrame } from "@/types/commands";
 
 import { useEffect, useRef, useCallback, useState } from "react";
 
@@ -24,6 +25,7 @@ type RendererViewport = {
   y: number;
   width: number;
   height: number;
+  frame: PresentationFrame;
 };
 
 type RendererViewportRequest = RendererViewport & {
@@ -83,8 +85,26 @@ function preservePresentedTransform(
   };
 }
 
+function framesMatch(a: PresentationFrame, b: PresentationFrame) {
+  if (a.surface[0] !== b.surface[0] || a.surface[1] !== b.surface[1])
+    return false;
+
+  const left = a.opening;
+  const right = b.opening;
+
+  if (!left || !right) return left === right;
+
+  return (
+    left.radius === right.radius &&
+    left.rect.every((value, i) => value === right.rect[i])
+  );
+}
+
+// The rounded opening includes the filmstrip. Measure it in the same layout
+// pass as the smaller rectangle used for fitting the photo and picking.
 function measureRendererViewport(
   viewportElement: HTMLDivElement | null,
+  frostFrame: HTMLElement | null | undefined,
 ): RendererViewport | null {
   if (!viewportElement) {
     return null;
@@ -102,17 +122,35 @@ function measureRendererViewport(
   }
 
   const devicePixelRatio = window.devicePixelRatio || 1;
+  const px = (v: number) => Math.max(0, Math.round(v * devicePixelRatio));
+  const frame: PresentationFrame = {
+    surface: [px(window.innerWidth), px(window.innerHeight)],
+    opening: null,
+  };
+
+  if (frostFrame) {
+    const { left, top, right, bottom } = frostFrame.getBoundingClientRect();
+    const radius =
+      Number.parseFloat(getComputedStyle(frostFrame).borderTopLeftRadius) || 0;
+
+    frame.opening = {
+      rect: [px(left), px(top), px(right), px(bottom)],
+      radius: px(radius),
+    };
+  }
 
   return {
     x: clientViewportDimensions.x * devicePixelRatio,
     y: clientViewportDimensions.y * devicePixelRatio,
     width: clientViewportDimensions.width * devicePixelRatio,
     height: clientViewportDimensions.height * devicePixelRatio,
+    frame,
   };
 }
 
 export function useViewportSync(
   viewportRef: React.RefObject<HTMLDivElement | null>,
+  frostFrame: React.RefObject<HTMLElement | null> | null,
   preview: PreviewInfo | undefined,
   thumbnailPath: string | null,
   imagePath: string | null,
@@ -179,6 +217,11 @@ export function useViewportSync(
   imagePathRef.current = imagePath;
   showingImageRef.current = showingImage;
 
+  const measure = useCallback(
+    () => measureRendererViewport(viewportRef.current, frostFrame?.current),
+    [frostFrame, viewportRef],
+  );
+
   const flushRendererTransform = useCallback(() => {
     transformFrameRef.current = null;
 
@@ -194,7 +237,7 @@ export function useViewportSync(
     lastTransformRef.current = transform;
 
     api.renderer
-      .updateTransform(transform)
+      .updateTransform({ ...transform, manual: modeRef.current === "manual" })
       .catch((error) => window.reportError(error));
   }, []);
 
@@ -243,7 +286,11 @@ export function useViewportSync(
       viewportSyncInFlightRef.current = request;
       lastTransformRef.current = transform;
       void api.renderer
-        .resumePresentation({ ...request, ...transform })
+        .resumePresentation({
+          ...request,
+          ...transform,
+          manual: modeRef.current === "manual",
+        })
         .catch((error) => window.reportError(error))
         .finally(() => {
           if (viewportSyncInFlightRef.current !== request) return;
@@ -314,7 +361,7 @@ export function useViewportSync(
   const syncRendererViewport = useCallback(() => {
     if (!isActiveRef.current) return;
 
-    const viewport = measureRendererViewport(viewportRef.current);
+    const viewport = measure();
 
     setIsViewportReady(viewport !== null);
     if (!viewport) return;
@@ -326,12 +373,20 @@ export function useViewportSync(
       previousViewport.x === viewport.x &&
       previousViewport.y === viewport.y &&
       previousViewport.width === viewport.width &&
-      previousViewport.height === viewport.height
+      previousViewport.height === viewport.height &&
+      framesMatch(previousViewport.frame, viewport.frame)
     ) {
       return;
     }
     lastMeasuredViewportRef.current = viewport;
 
+    if (!imagePathRef.current) {
+      void api.renderer
+        .setFrameOpening({ frame: viewport.frame })
+        .catch((error) => window.reportError(error));
+
+      return;
+    }
     if (!previousViewport) return;
 
     const widthChanged = previousViewport.width !== viewport.width;
@@ -370,9 +425,9 @@ export function useViewportSync(
     }
   }, [
     applyViewportTransform,
+    measure,
     queueRendererViewport,
     scheduleViewportTransformCommit,
-    viewportRef,
   ]);
 
   useEffect(() => {
@@ -396,31 +451,18 @@ export function useViewportSync(
 
   useEffect(() => {
     if (!isActive || !isViewportReady) return;
-    const viewport = measureRendererViewport(viewportRef.current);
+    const viewport = measure();
 
     if (viewport && sourcePath !== imagePath)
       selectRendererSource(imagePath, viewport, isScrubbing);
-  }, [
-    isActive,
-    isViewportReady,
-    viewportRef,
-    imagePath,
-    sourcePath,
-    isScrubbing,
-  ]);
+  }, [isActive, isViewportReady, measure, imagePath, sourcePath, isScrubbing]);
 
   useEffect(() => {
     if (!isActive || !isViewportReady || requestId == null) return;
-    const viewport = measureRendererViewport(viewportRef.current);
+    const viewport = measure();
 
     if (viewport) queueRendererViewport(viewport);
-  }, [
-    isActive,
-    isViewportReady,
-    requestId,
-    viewportRef,
-    queueRendererViewport,
-  ]);
+  }, [isActive, isViewportReady, requestId, measure, queueRendererViewport]);
 
   useEffect(() => {
     const proxyPath = preview?.path ?? thumbnailPath;
@@ -457,10 +499,12 @@ export function useViewportSync(
     const resizeObserver = new ResizeObserver(syncRendererViewport);
 
     resizeObserver.observe(viewportElement);
+    if (frostFrame?.current) resizeObserver.observe(frostFrame.current);
     window.addEventListener("resize", syncRendererViewport);
     // Initial loading can start in a hidden window. When restoring an existing
     // photo, wait for layout so Grid's panel sizes never become the zoom anchor.
-    if (!useRendererSource.getState()) syncRendererViewport();
+    if (!useRendererSource.getState() || lastMeasuredViewportRef.current)
+      syncRendererViewport();
 
     return () => {
       resizeObserver.disconnect();
@@ -474,6 +518,7 @@ export function useViewportSync(
     };
   }, [
     commitPendingViewportTransform,
+    frostFrame,
     syncRendererViewport,
     viewportRef,
     isActive,

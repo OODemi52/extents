@@ -122,8 +122,11 @@ await withEditor(async (page) => {
   // animation must start from the old on-screen row, not the old scroll offset.
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await frames();
-  for (const width of [1280, 1024]) {
-    await resize(width, 930);
+  for (const [width, height] of [
+    [1280, 800],
+    [1024, 600],
+  ]) {
+    await resize(width, height);
     const inside = await grid.evaluate((el) => {
       const option = document.getElementById(
         el.getAttribute("aria-activedescendant"),
@@ -136,7 +139,12 @@ await withEditor(async (page) => {
       const item = option.getBoundingClientRect();
       const box = el.getBoundingClientRect();
 
-      return item.top >= box.top && item.bottom <= box.bottom;
+      return (
+        item.top >= box.top &&
+        item.bottom <= box.bottom &&
+        item.left >= box.left &&
+        item.right <= box.right
+      );
     });
     assert.ok(inside, "active row disappeared during reflow at " + width);
   }

@@ -1,4 +1,4 @@
-use super::FrameOpening;
+use super::{PresentationFrame, Viewport};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -22,7 +22,7 @@ pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 /// request-aware image loads.
 pub struct RendererManager {
     renderer: Option<Renderer>,
-    opening: Option<FrameOpening>,
+    frame: Option<PresentationFrame>,
 }
 
 impl RendererManager {
@@ -30,7 +30,7 @@ impl RendererManager {
     pub fn new() -> Self {
         Self {
             renderer: None,
-            opening: None,
+            frame: None,
         }
     }
 
@@ -69,7 +69,9 @@ impl RendererManager {
             Err(error) => return Err(error.to_string()),
         };
 
-        renderer.set_frame_opening(self.opening);
+        if let Some(frame) = self.frame {
+            renderer.set_frame_opening(frame);
+        }
         renderer.render();
 
         self.renderer = Some(renderer);
@@ -160,25 +162,18 @@ impl RendererManager {
     }
 
     /// Updates the user transform and renders immediately.
-    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32) {
+    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32, manual: bool) {
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.update_transform(scale, offset_x, offset_y);
+            renderer.update_transform(scale, offset_x, offset_y, manual);
             renderer.render();
         }
     }
 
     /// The layout observer may report the initial frame before the GPU is ready.
-    pub fn set_frame_opening(&mut self, bounds: Option<FrameOpening>) {
-        let opening = bounds.filter(|frame| {
-            let [left, top, right, bottom] = frame.rect;
-            left < right && top < bottom
-        });
-        if self.opening == opening {
-            return;
-        }
-        self.opening = opening;
+    pub fn set_frame_opening(&mut self, frame: PresentationFrame) {
+        self.frame = Some(frame);
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_frame_opening(opening);
+            renderer.set_frame_opening(frame);
             renderer.render();
         }
     }
@@ -232,6 +227,8 @@ impl RendererManager {
         &mut self,
         path: &str,
         request_id: u64,
+        frame: PresentationFrame,
+        manual: bool,
         x: f32,
         y: f32,
         width: f32,
@@ -244,11 +241,14 @@ impl RendererManager {
             if !renderer.owns_request(path, request_id) {
                 return;
             }
-            renderer.update_proxy_viewport(x, y, width, height);
-            renderer.update_vertices();
-            renderer.update_transform(scale, offset_x, offset_y);
-            renderer.set_presentation_suspended(false);
-            renderer.render();
+            renderer.present_viewport(
+                frame,
+                Viewport::measured(x, y, width, height),
+                manual,
+                scale,
+                offset_x,
+                offset_y,
+            );
         }
     }
 

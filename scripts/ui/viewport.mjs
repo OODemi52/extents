@@ -18,6 +18,7 @@ await withEditor(async (page) => {
         state.source = { path: args.path, requestId: result };
       if (cmd === "suspend_renderer_presentation") state.suspended = true;
       if (
+        cmd === "set_frame_opening" ||
         cmd === "update_transform" ||
         cmd === "resume_renderer_presentation" ||
         cmd === "update_viewport"
@@ -77,6 +78,17 @@ await withEditor(async (page) => {
     assert.equal(suspended, false);
     assert.equal(resume.path, source.path);
     assert.equal(resume.requestId, source.requestId);
+    assert.equal(last.manual, scale !== 0.97);
+    const frame = await page.locator(".next-main").boundingBox();
+
+    assert.deepEqual(resume.frame.surface, Object.values(page.viewportSize()));
+    assert.deepEqual(resume.frame.opening.rect, [
+      frame.x,
+      frame.y,
+      frame.x + frame.width,
+      frame.y + frame.height,
+    ]);
+    assert.ok(frame.height > rect.height, "the opening includes the filmstrip");
     for (const key of ["x", "y", "width", "height"])
       assert.equal(bounds[key], rect[key]);
     assert.deepEqual([last.scale, last.offsetX, last.offsetY], [scale, 0, 0]);
@@ -100,6 +112,51 @@ await withEditor(async (page) => {
   };
   await page.evaluate(() => window.ui.select(1));
   await ready("B.png");
+  await resize(1280);
+  const rail = await page.evaluate(async () => {
+    const targets = ["Adjustments", "Photo information"].map((name) =>
+      document.querySelector(`button[aria-label="${name}"]`),
+    );
+    const misses = [];
+    const sample = () => {
+      for (const [index, button] of targets.entries()) {
+        const hit = document.elementFromPoint(
+          innerWidth - 32,
+          index ? innerHeight - 22 : 28,
+        );
+
+        if (!button.contains(hit)) misses.push(button.ariaLabel);
+      }
+    };
+    const log = window.viewport.log;
+    const start = log.length;
+
+    sample();
+    for (const index of [0, 1, 1, 0]) {
+      targets[index].click();
+      const end = performance.now() + 350;
+
+      do {
+        await new Promise(requestAnimationFrame);
+        sample();
+      } while (performance.now() < end);
+    }
+
+    return { misses, calls: log.slice(start) };
+  });
+  assert.deepEqual(rail.misses, []);
+  assert.ok(!rail.calls.some((call) => call.cmd === "set_frame_opening"));
+  const framesSent = rail.calls.filter(
+    (call) => call.cmd === "resume_renderer_presentation",
+  );
+  assert.ok(new Set(framesSent.map((call) => call.width)).size >= 2);
+  for (const { x, y, width, frame } of framesSent)
+    assert.deepEqual(
+      frame.opening.rect.slice(0, 3),
+      [x, y, x + width].map(Math.round),
+    );
+  console.log("PASS fixed photo tools and one frame per panel layout");
+
   await queueResize();
   await preview.press("Control+0");
   await frames();

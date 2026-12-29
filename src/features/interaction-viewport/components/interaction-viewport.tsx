@@ -33,12 +33,14 @@ import { useImageLoader } from "@/hooks/use-image-loader";
 import { useScrubbing } from "@/features/gallery/hooks/use-scrubbing";
 
 type InteractionViewportProps = {
+  frostFrame?: React.RefObject<HTMLElement | null> | null;
   onPickFolder?: () => void;
   rendererActive?: boolean;
   showFilters?: boolean;
 };
 
 export const InteractionViewport = memo(function InteractionViewport({
+  frostFrame = null,
   onPickFolder,
   rendererActive = true,
   showFilters = true,
@@ -97,6 +99,7 @@ export const InteractionViewport = memo(function InteractionViewport({
 
   const { source, getTransform, updateTransform } = useViewportSync(
     viewportRef,
+    frostFrame,
     preview,
     thumbnailPath,
     imagePath,

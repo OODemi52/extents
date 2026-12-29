@@ -30,4 +30,4 @@ pub use renderer::Renderer;
 pub use schedule::RenderState;
 pub use transform::FrameOpening;
 pub use vertex::Vertex;
-pub use viewport::Viewport;
+pub use viewport::{PresentationFrame, Viewport};

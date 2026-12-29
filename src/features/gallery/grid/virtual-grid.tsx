@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { includeActiveOption } from "../active-option";
 
@@ -42,6 +43,8 @@ type Viewport = {
   scrollTop: number;
   width: number;
 };
+
+type ViewportSize = Pick<Viewport, "width" | "height">;
 
 type LayoutSnapshot = {
   endIndex: number;
@@ -185,8 +188,10 @@ export const VirtualGrid = memo(
   ) {
     const surfaceRef = useRef<HTMLDivElement>(null);
     const frameRef = useRef(0);
-    const pendingViewportRef = useRef<Partial<Viewport>>({});
-    const pendingScrollAdjustmentRef = useRef<number | null>(null);
+    const pendingScrollAdjustmentRef = useRef<{
+      scrollTop: number;
+      rowDelta: number;
+    } | null>(null);
     const viewportRef = useRef(EMPTY_VIEWPORT);
     const geometryRef = useRef(getGridGeometry(0, files.length));
     const itemCountRef = useRef(files.length);
@@ -224,91 +229,80 @@ export const VirtualGrid = memo(
 
     useWorkspaceWidthTransitionSubscription(handlePanelTransition);
 
-    const commitPendingViewport = useCallback(() => {
-      frameRef.current = 0;
+    const commitViewport = useCallback(
+      (size: ViewportSize) => {
+        frameRef.current = 0;
 
-      if (!active) return;
+        if (!active) return;
 
-      const element = scrollElementRef.current;
+        const element = scrollElementRef.current;
 
-      if (!element) return;
+        if (!element) return;
 
-      const pending = pendingViewportRef.current;
-      const previousViewport = viewportRef.current;
-      const previousGeometry = geometryRef.current;
-      const rect = getContentRect(element);
-      const retainedWidth =
-        previousViewport.width > 0 ? previousViewport.width : rect.width;
-      const width = Math.round(pending.width ?? retainedWidth);
-      const height = Math.round(pending.height ?? rect.height);
-      const nextGeometry = getGridGeometry(width, itemCountRef.current);
-      let scrollTop = pending.scrollTop ?? element.scrollTop;
+        const previousViewport = viewportRef.current;
+        const previousGeometry = geometryRef.current;
+        const width = Math.round(size.width);
+        const height = Math.round(size.height);
+        const nextGeometry = getGridGeometry(width, itemCountRef.current);
+        let scrollTop = element.scrollTop;
 
-      pendingViewportRef.current = {};
+        if (
+          previousGeometry.width > 0 &&
+          (width !== previousGeometry.width ||
+            height !== previousViewport.height) &&
+          itemCountRef.current > 0
+        ) {
+          const selected = selectedIndexRef.current;
+          const top = previousViewport.scrollTop;
+          const rowTop = (index: number, layout: GridGeometry) =>
+            Math.floor(index / layout.columns) * layout.rowStride;
+          const selectedTop = rowTop(selected, previousGeometry);
 
-      if (
-        previousGeometry.width > 0 &&
-        (width !== previousGeometry.width ||
-          height !== previousViewport.height) &&
-        itemCountRef.current > 0
-      ) {
-        const selected = selectedIndexRef.current;
-        const top = previousViewport.scrollTop;
-        const rowTop = (index: number, layout: GridGeometry) =>
-          Math.floor(index / layout.columns) * layout.rowStride;
-        const selectedTop = rowTop(selected, previousGeometry);
+          // Keep a visible selection in view as rows wrap. If the user scrolled
+          // away from it, anchor the first visible row at its previous offset.
+          const keepSelection =
+            selected >= 0 &&
+            selectedTop >= top &&
+            selectedTop + previousGeometry.cellSize <=
+              top + previousViewport.height;
+          const anchor = keepSelection
+            ? selected
+            : Math.floor(top / previousGeometry.rowStride) *
+              previousGeometry.columns;
+          const offset = Math.min(
+            rowTop(anchor, previousGeometry) - top,
+            Math.max(0, height - nextGeometry.cellSize),
+          );
 
-        // Keep a visible selection in view as rows wrap. If the user scrolled
-        // away from it, anchor the first visible row at its previous offset.
-        const keepSelection =
-          selected >= 0 &&
-          selectedTop >= top &&
-          selectedTop + previousGeometry.cellSize <=
-            top + previousViewport.height;
-        const anchor = keepSelection
-          ? selected
-          : Math.floor(top / previousGeometry.rowStride) *
-            previousGeometry.columns;
-        const offset = Math.min(
-          rowTop(anchor, previousGeometry) - top,
-          Math.max(0, height - nextGeometry.cellSize),
-        );
+          scrollTop = clampScrollTop(
+            rowTop(anchor, nextGeometry) - offset,
+            nextGeometry,
+            height,
+          );
+          // A shorter window can force the anchor upward. Rebase the whole
+          // moving row at that clamped position, including interrupted reflows.
+          pendingScrollAdjustmentRef.current = {
+            scrollTop,
+            rowDelta:
+              rowTop(anchor, nextGeometry) - rowTop(anchor, previousGeometry),
+          };
+        }
 
-        scrollTop = clampScrollTop(
-          rowTop(anchor, nextGeometry) - offset,
-          nextGeometry,
-          height,
-        );
-        pendingScrollAdjustmentRef.current = scrollTop;
-      }
+        const nextViewport = { height, scrollTop, width };
 
-      const nextViewport = { height, scrollTop, width };
+        if (
+          Math.abs(nextViewport.width - previousViewport.width) < 1 &&
+          Math.abs(nextViewport.height - previousViewport.height) < 1 &&
+          Math.abs(nextViewport.scrollTop - previousViewport.scrollTop) < 0.5
+        ) {
+          return;
+        }
 
-      if (
-        Math.abs(nextViewport.width - previousViewport.width) < 1 &&
-        Math.abs(nextViewport.height - previousViewport.height) < 1 &&
-        Math.abs(nextViewport.scrollTop - previousViewport.scrollTop) < 0.5
-      ) {
-        return;
-      }
-
-      viewportRef.current = nextViewport;
-      geometryRef.current = nextGeometry;
-      setViewport(nextViewport);
-    }, [active, scrollElementRef]);
-
-    const scheduleViewport = useCallback(
-      (nextViewport: Partial<Viewport>) => {
-        pendingViewportRef.current = {
-          ...pendingViewportRef.current,
-          ...nextViewport,
-        };
-
-        if (frameRef.current) return;
-
-        frameRef.current = window.requestAnimationFrame(commitPendingViewport);
+        viewportRef.current = nextViewport;
+        geometryRef.current = nextGeometry;
+        setViewport(nextViewport);
       },
-      [commitPendingViewport],
+      [active, scrollElementRef],
     );
 
     useLayoutEffect(() => {
@@ -318,41 +312,38 @@ export const VirtualGrid = memo(
 
       if (!element) return;
 
-      const rect = getContentRect(element);
-
-      pendingViewportRef.current = {
-        height: rect.height,
-        scrollTop: element.scrollTop,
-        width: rect.width,
-      };
-      commitPendingViewport();
+      commitViewport(getContentRect(element));
 
       const handleScroll = () => {
-        scheduleViewport({ scrollTop: element.scrollTop });
+        if (frameRef.current) return;
+
+        frameRef.current = window.requestAnimationFrame(() =>
+          commitViewport(viewportRef.current),
+        );
       };
-      const observer = new ResizeObserver((entries) => {
-        const entry = entries[0];
+      const resize = ({ width, height }: ViewportSize) => {
+        if (
+          Math.round(height) === viewportRef.current.height &&
+          getColumnCount(Math.round(width)) === geometryRef.current.columns
+        )
+          return;
 
-        if (!entry) return;
-
-        const heightChanged =
-          Math.abs(entry.contentRect.height - viewportRef.current.height) >= 1;
-        const columnsChanged =
-          getColumnCount(entry.contentRect.width) !==
-          geometryRef.current.columns;
-
-        if (!heightChanged && !columnsChanged) return;
-
-        scheduleViewport({
-          ...(heightChanged ? { height: entry.contentRect.height } : {}),
-          ...(columnsChanged ? { width: entry.contentRect.width } : {}),
-        });
+        // A resize must re-anchor the selected row before this frame paints.
+        // Only scrolling can wait for the next animation frame.
+        window.cancelAnimationFrame(frameRef.current);
+        flushSync(() => commitViewport({ width, height }));
+      };
+      const handleWindowResize = () => resize(getContentRect(element));
+      const observer = new ResizeObserver(([entry]) => {
+        if (entry) resize(entry.contentRect);
       });
 
+      window.addEventListener("resize", handleWindowResize);
       element.addEventListener("scroll", handleScroll, { passive: true });
       observer.observe(element);
 
       return () => {
+        window.removeEventListener("resize", handleWindowResize);
         element.removeEventListener("scroll", handleScroll);
         observer.disconnect();
 
@@ -361,7 +352,7 @@ export const VirtualGrid = memo(
           frameRef.current = 0;
         }
       };
-    }, [active, commitPendingViewport, scheduleViewport, scrollElementRef]);
+    }, [active, commitViewport, scrollElementRef]);
 
     useEffect(() => {
       const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -421,7 +412,7 @@ export const VirtualGrid = memo(
 
       if (scrollAdjustment !== null && element) {
         pendingScrollAdjustmentRef.current = null;
-        element.scrollTop = scrollAdjustment;
+        element.scrollTop = scrollAdjustment.scrollTop;
       }
 
       const previous = layoutSnapshotRef.current;
@@ -440,7 +431,8 @@ export const VirtualGrid = memo(
         const duration = followsPanelTransition
           ? PANEL_REFLOW_DURATION_MS
           : DIRECT_REFLOW_DURATION_MS;
-        const scrollDelta = viewport.scrollTop - previous.scrollTop;
+        const scrollDelta =
+          scrollAdjustment?.rowDelta ?? viewport.scrollTop - previous.scrollTop;
         const layoutWidth = surfaceRef.current.clientWidth;
         const plans = Array.from(
           surfaceRef.current.querySelectorAll<HTMLElement>(
@@ -469,11 +461,23 @@ export const VirtualGrid = memo(
             const nextPosition = getItemPosition(index, geometry, layoutWidth);
             // An interrupted animation is still in the previous grid's scroll
             // coordinates. Rebase both axes before animating to the next row.
-            const current = currentAnimation
-              ? new DOMMatrixReadOnly(window.getComputedStyle(item).transform)
-              : null;
+            // A finished animation can still await its finish event. The
+            // computed transform then already belongs to the new layout.
+            const current =
+              currentAnimation?.effect?.getComputedTiming().progress != null
+                ? new DOMMatrixReadOnly(window.getComputedStyle(item).transform)
+                : null;
+            // A pixel offset from the interrupted, wider row can put the
+            // first or last column outside the newly available width.
+            const fromX = Math.max(
+              0,
+              Math.min(
+                previousPosition.x + (current?.m41 ?? 0),
+                layoutWidth - geometry.cellSize,
+              ),
+            );
             const fromTransform = getItemTransform(
-              previousPosition.x - nextPosition.x + (current?.m41 ?? 0),
+              fromX - nextPosition.x,
               (current?.m42 ?? previousPosition.y) + scrollDelta,
             );
 

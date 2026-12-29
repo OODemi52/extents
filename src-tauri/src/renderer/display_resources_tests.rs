@@ -71,7 +71,7 @@ fn zoom_reveals_photo_beneath_the_filmstrip_while_picking_stays_in_the_editor() 
     let (sx, sy) = display.update_vertices_for_surface(&gpu.queue, 12, 10, 1, 1);
     let target = window_texture(&gpu, 12, 10);
     let mut viewer = Viewer::new(12, 10);
-    viewer.update_viewport(4.0, 2.0, 4.0, 4.0);
+    viewer.update_viewport(crate::renderer::Viewport::new(4, 2, 4, 4));
     viewer.update_image_quad_scale(sx, sy);
     viewer.update_fit_scale(12, 10);
 

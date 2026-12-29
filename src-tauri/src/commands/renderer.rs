@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
-use crate::renderer::FrameOpening;
+use crate::renderer::PresentationFrame;
 use crate::renderer::{
     DisplayScopeKind, FullImageInfo, InspectionSnapshot, RenderState, RendererManager,
 };
@@ -95,9 +95,15 @@ pub fn update_viewport(x: f32, y: f32, width: f32, height: f32, state: State<App
 }
 
 #[tauri::command]
-pub fn update_transform(scale: f32, offset_x: f32, offset_y: f32, state: State<AppState>) {
+pub fn update_transform(
+    scale: f32,
+    offset_x: f32,
+    offset_y: f32,
+    manual: bool,
+    state: State<AppState>,
+) {
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.update_transform(scale, offset_x, offset_y),
+        Ok(mut manager) => manager.update_transform(scale, offset_x, offset_y, manual),
         Err(error) => warn!("{error}"),
     }
 }
@@ -116,17 +122,9 @@ pub fn pick_white_balance(
 }
 
 #[tauri::command]
-pub async fn set_frame_opening(
-    bounds: Option<FrameOpening>,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let handle = state.renderer_manager.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        RendererManager::lock(&handle)?.set_frame_opening(bounds);
-        Ok(())
-    })
-    .await
-    .map_err(|error| format!("Frame update failed: {error}"))?
+pub fn set_frame_opening(frame: PresentationFrame, state: State<AppState>) -> Result<(), String> {
+    RendererManager::lock(&state.renderer_manager)?.set_frame_opening(frame);
+    Ok(())
 }
 
 #[tauri::command]
@@ -200,6 +198,8 @@ pub fn suspend_renderer_presentation(state: State<AppState>) {
 pub fn resume_renderer_presentation(
     path: String,
     request_id: u64,
+    frame: PresentationFrame,
+    manual: bool,
     x: f32,
     y: f32,
     width: f32,
@@ -211,7 +211,7 @@ pub fn resume_renderer_presentation(
 ) {
     match RendererManager::lock(&state.renderer_manager) {
         Ok(mut manager) => manager.resume_renderer_presentation(
-            &path, request_id, x, y, width, height, scale, offset_x, offset_y,
+            &path, request_id, frame, manual, x, y, width, height, scale, offset_x, offset_y,
         ),
         Err(error) => warn!("{error}"),
     }

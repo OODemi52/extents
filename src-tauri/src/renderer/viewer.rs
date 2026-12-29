@@ -48,18 +48,25 @@ impl Viewer {
     }
 
     /// Updates the logical interaction viewport from frontend layout coordinates.
-    pub(super) fn update_viewport(&mut self, x: f32, y: f32, width: f32, height: f32) {
-        self.viewport.x = x.max(0.0).round() as u32;
-        self.viewport.y = y.max(0.0).round() as u32;
-        self.viewport.width = width.max(0.0).round() as u32;
-        self.viewport.height = height.max(0.0).round() as u32;
+    pub(super) fn update_viewport(&mut self, viewport: Viewport) -> bool {
+        let changed = self.viewport != viewport;
+        self.viewport = viewport;
+        changed
     }
 
     /// Stores the latest user pan/zoom transform values.
-    pub(super) fn update_user_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32) {
+    pub(super) fn update_user_transform(
+        &mut self,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> bool {
+        let changed = (self.user_scale, self.user_offset_x, self.user_offset_y)
+            != (scale, offset_x, offset_y);
         self.user_scale = scale;
         self.user_offset_x = offset_x;
         self.user_offset_y = offset_y;
+        changed
     }
 
     /// Stores whether transparent images should draw over the checkerboard background.
@@ -176,7 +183,7 @@ mod tests {
     #[test]
     fn picker_inverts_fit_zoom_pan_and_excludes_letterbox_and_panels() {
         let mut viewer = Viewer::new(1000, 800);
-        viewer.update_viewport(100.0, 150.0, 800.0, 500.0);
+        viewer.update_viewport(Viewport::new(100, 150, 800, 500));
         viewer.update_image_quad_scale(1.0, 0.625); // 2:1 image on a 1.25:1 surface
         viewer.update_fit_scale(1000, 800);
         let pixel = |v: &Viewer, x, y| v.source_pixel_at(x, y, [1000, 800], [2000, 1000]);
