@@ -1,3 +1,5 @@
+@group(0) @binding(1)
+var output_texture: texture_storage_2d<rgba32float, write>;
 
 fn srgb_channel_to_linear(channel: f32) -> f32 {
   if (channel <= 0.04045) {

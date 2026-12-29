@@ -1,3 +1,5 @@
+@group(0) @binding(1)
+var output_texture: texture_storage_2d<rgba32float, write>;
 
 const CFA_COLOR_RED: u32 = 0u;
 const CFA_COLOR_GREEN: u32 = 1u;

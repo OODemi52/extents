@@ -181,8 +181,12 @@ impl ImageProcessingGraph {
         development_source: DevelopmentSource,
         development_parameters: DevelopmentParameters,
     ) {
+        let source_format = match development_source {
+            DevelopmentSource::RawBayer2x2 => wgpu::TextureFormat::R32Float,
+            DevelopmentSource::Raster(_) => wgpu::TextureFormat::Rgba32Float,
+        };
         self.source_texture
-            .update(device, queue, texels, width, height);
+            .update_source(device, queue, texels, width, height, source_format);
         self.development_parameters_buffer
             .set_source(queue, development_parameters, &self.recipe);
         self.development_output_texture

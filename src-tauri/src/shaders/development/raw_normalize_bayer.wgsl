@@ -1,3 +1,5 @@
+@group(0) @binding(1)
+var output_texture: texture_storage_2d<rg32float, write>;
 
 fn raw_cfa_slot(pixel: vec2<i32>) -> u32 {
   return (u32(pixel.y % 2) * 2u) + u32(pixel.x % 2);

@@ -30,9 +30,9 @@ impl TonalGuidance {
         queue: &wgpu::Queue,
         source: &wgpu::TextureView,
     ) -> Self {
-        let moments = ImageTexture::new_tonal_analysis(device, queue, "Tonal Guide Moments");
-        let temporary = ImageTexture::new_tonal_analysis(device, queue, "Tonal Guide Temporary");
-        let output = ImageTexture::new_tonal_analysis(device, queue, "Tonal Guide Coefficients");
+        let moments = ImageTexture::new_two_channel(device, queue, "Tonal Guide Moments");
+        let temporary = ImageTexture::new_two_channel(device, queue, "Tonal Guide Temporary");
+        let output = ImageTexture::new_two_channel(device, queue, "Tonal Guide Coefficients");
         let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Tonal Guide Parameters"),
             contents: bytemuck::cast_slice(&[1u32, 1, 0, 0]),

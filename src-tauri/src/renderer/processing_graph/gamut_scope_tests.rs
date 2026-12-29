@@ -106,7 +106,7 @@ fn gamut_scope_raw_uses_the_adjusted_checkpoint_with_base_exposure() -> Result<(
     let gpu = GpuContext::new()?;
     let (device, queue) = (&gpu.device, &gpu.queue);
     let dimensions = ImageDimensions::new(16, 12)?;
-    let image = InputImage::new([0.18, 0.0, 0.0, 1.0].repeat(16 * 12), dimensions, false);
+    let image = InputImage::new(vec![0.18; 16 * 12], dimensions, false);
     let input = Input::new(
         image,
         DevelopmentSource::RawBayer2x2,

@@ -35,7 +35,7 @@ fn retained_bayer_recipe_switches_match_fresh_development_and_guidance() {
             let channel = cfa[((y % 2) * 2 + x % 2) as usize] as usize;
             let light = (0.02 + 1.35 * (x as f32 / 95.0).powi(2))
                 * if y / 10 % 2 == 0 { 0.93 } else { 1.0 };
-            texels.extend_from_slice(&[(light / white_balance[channel]).min(1.0), 0.0, 0.0, 1.0]);
+            texels.push((light / white_balance[channel]).min(1.0));
         }
     }
     let input = Input::new(

@@ -42,7 +42,12 @@ impl Patch {
         queue: &wgpu::Queue,
         texture: &wgpu::Texture,
     ) -> Result<Vec<[f32; 4]>> {
-        // Seven RGBA32F texels fit in one aligned copy row.
+        // Read a compact sensor or a four-channel color patch.
+        let pixel_bytes = match texture.format() {
+            wgpu::TextureFormat::R32Float => 4,
+            wgpu::TextureFormat::Rgba32Float => 16,
+            other => bail!("Unexpected white balance sample format {other:?}"),
+        };
         let stride = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("White balance sample"),
@@ -94,8 +99,12 @@ impl Patch {
         let bytes = buffer.slice(..).get_mapped_range();
         let mut pixels = Vec::with_capacity((self.width * self.height) as usize);
         for row in bytes.chunks_exact(stride as usize) {
-            for pixel in row[..self.width as usize * 16].chunks_exact(16) {
-                pixels.push(bytemuck::pod_read_unaligned(pixel));
+            for pixel in row[..self.width as usize * pixel_bytes].chunks_exact(pixel_bytes) {
+                pixels.push(if pixel_bytes == 4 {
+                    [bytemuck::pod_read_unaligned(pixel), 0.0, 0.0, 1.0]
+                } else {
+                    bytemuck::pod_read_unaligned(pixel)
+                });
             }
         }
         drop(bytes);

@@ -39,7 +39,7 @@ impl ImageTexture {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Self {
-        Self::new_stage_output(device, queue, "RAW Normalized Bayer Texture")
+        Self::new_two_channel(device, queue, "RAW Normalized Bayer Texture")
     }
 
     /// Creates a placeholder output texture for demosaiced camera-space RGB.
@@ -79,8 +79,8 @@ impl ImageTexture {
         )
     }
 
-    /// Small two-channel float textures used by tonal guidance, not RGB output.
-    pub(super) fn new_tonal_analysis(
+    /// Float pairs for tonal guidance or Bayer signal and clipping confidence.
+    pub(super) fn new_two_channel(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         label: &'static str,
@@ -96,7 +96,42 @@ impl ImageTexture {
         )
     }
 
-    /// Replaces the current texture with packed renderer texels.
+    /// Reuse equally sized allocations across photo switches. Source and
+    /// output passes fully overwrite their destination before any reads.
+    pub(super) fn update_source(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texels: &[f32],
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) {
+        let changed = self.format != format;
+        self.format = format;
+        if changed || self.width != width || self.height != height {
+            self.allocate(device, width, height);
+        }
+        upload_texels(queue, &self.current_texture, format, texels, width, height);
+    }
+
+    /// Keep the previous allocation when a stage will overwrite every pixel.
+    pub(super) fn resize_empty(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self.width != width || self.height != height {
+            self.allocate(device, width, height);
+        }
+    }
+
+    fn allocate(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let texture = self.create_texture(device, width, height);
+        self.current_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.current_texture = texture;
+        self.width = width;
+        self.height = height;
+    }
+
+    /// Supply known pixels to a stage in isolation, retaining its native format.
+    #[cfg(test)]
     pub(super) fn update(
         &mut self,
         device: &wgpu::Device,
@@ -105,32 +140,9 @@ impl ImageTexture {
         width: u32,
         height: u32,
     ) {
-        let texture = self.create_texture(device, width, height);
-        upload_texels(queue, &texture, self.format, texels, width, height);
-
-        self.current_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        self.current_texture = texture;
-
-        self.width = width;
-
-        self.height = height;
+        self.update_source(device, queue, texels, width, height, self.format);
     }
 
-    /// Replaces the current texture with an empty texture of the requested size.
-    pub(super) fn resize_empty(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let texture = self.create_texture(device, width, height);
-
-        self.current_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        self.current_texture = texture;
-
-        self.width = width;
-
-        self.height = height;
-    }
-
-    /// Returns this texture's default view.
     pub(super) fn view(&self) -> &wgpu::TextureView {
         &self.current_view
     }
@@ -242,6 +254,9 @@ fn upload_texels(
         upload_bytes = convert_texels_to_f16(texels);
         bytes = cast_slice(&upload_bytes);
         bytes_per_row = 8 * width;
+    } else if format == wgpu::TextureFormat::R32Float {
+        bytes = cast_slice(texels);
+        bytes_per_row = 4 * width;
     } else if format == wgpu::TextureFormat::Rg32Float {
         rg_bytes = texels
             .chunks_exact(4)
@@ -254,6 +269,7 @@ fn upload_texels(
         bytes_per_row = 16 * width;
     }
 
+    debug_assert_eq!(bytes.len(), bytes_per_row as usize * height as usize);
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,

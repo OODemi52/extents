@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use rayon::prelude::*;
 
 use super::{
     DevelopmentSource, Input, InputImage, OutputTransformSettings, RawSourceMetadata,
@@ -79,8 +80,8 @@ struct RawSourceRect {
 
 /// Packs RAW sensor samples into the renderer source texture payload.
 ///
-/// The current GPU RAW path uploads one scalar sensor sample per texel in the
-/// red channel. Crop and orientation are applied here so the graph sees the same
+/// Each Bayer photosite occupies exactly one f32 on CPU and GPU. Crop
+/// and orientation are applied here so the graph sees the same
 /// display-oriented dimensions as raster inputs, while CFA metadata is adjusted
 /// to keep shader-side Bayer lookup aligned with the packed samples.
 fn pack_raw_source_image(raw: &RawSource) -> Result<PackedRawSourceImage> {
@@ -104,23 +105,25 @@ fn pack_raw_source_image(raw: &RawSource) -> Result<PackedRawSourceImage> {
 
     let sample_scale = raw_sample_scale(raw);
     let source_width = raw.dimensions().width();
-    let mut texels = Vec::with_capacity(pixel_count * 4);
-
-    for y in 0..output_height {
-        for x in 0..output_width {
-            let (crop_x, crop_y) =
-                oriented_to_raw_crop_position(x, y, crop.width, crop.height, orientation);
-            let source_x = crop.x + crop_x;
-            let source_y = crop.y + crop_y;
-            let source_index = ((source_y * source_width) + source_x) as usize;
-            let sample = raw_sample_at(raw.samples(), source_index);
-
-            texels.push(sample / sample_scale);
-            texels.push(0.0);
-            texels.push(0.0);
-            texels.push(1.0);
-        }
-    }
+    let mut texels = vec![0.0; pixel_count];
+    // Split rows into disjoint slices. Keep source precision, including the
+    // original division order relied on by clipping thresholds.
+    texels
+        .par_chunks_mut(output_width as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, sample) in row.iter_mut().enumerate() {
+                let (cx, cy) = oriented_to_raw_crop_position(
+                    x as u32,
+                    y as u32,
+                    crop.width,
+                    crop.height,
+                    orientation,
+                );
+                let index = (crop.y + cy) as usize * source_width as usize + (crop.x + cx) as usize;
+                *sample = raw_sample_at(raw.samples(), index) / sample_scale;
+            }
+        });
 
     let cfa_pattern =
         oriented_cfa_values_for_crop(raw.cfa().pattern(), crop, output_width, orientation);

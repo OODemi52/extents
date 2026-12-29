@@ -33,7 +33,7 @@ fn camera_highlights_preserve_measured_color_and_recover_neutral_detail() {
                 80..88 => [1.17, 1.15, 1.11][channel], // measured above nominal white
                 _ => primaries[(x * 3) / width][channel],
             };
-            mosaic.extend_from_slice(&[signal.min(limit), 0.0, 0.0, 1.0]);
+            mosaic.push(signal.min(limit));
         }
     }
     let camera = crate::renderer::white_balance::CameraColor::working_space_camera(wb);

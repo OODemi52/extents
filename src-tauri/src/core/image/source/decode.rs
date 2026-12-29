@@ -58,7 +58,7 @@ fn decode_raw_source(path: &str) -> Result<RawSource> {
         Err(error) => return Err(error),
     };
 
-    match RawSource::from_raw_image(&raw_image, orientation) {
+    match RawSource::from_raw_image(raw_image, orientation) {
         Ok(source) => Ok(source),
         Err(error) => Err(error),
     }

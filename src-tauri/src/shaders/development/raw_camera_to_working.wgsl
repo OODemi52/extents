@@ -1,3 +1,5 @@
+@group(0) @binding(1)
+var output_texture: texture_storage_2d<rgba32float, write>;
 
 fn camera_to_working_space(camera_color: vec3<f32>) -> vec3<f32> {
   return vec3<f32>(

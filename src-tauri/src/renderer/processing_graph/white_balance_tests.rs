@@ -14,12 +14,11 @@ fn gray_wedge(raw: bool) -> Input {
         for x in 0..width {
             let light = 0.03 + 1.3 * x as f32 / 95.0;
             let channel = cfa[(2 * (y % 2) + x % 2) as usize] as usize;
-            let pixel = if raw {
-                [(light / gains[channel]).min(1.0), 0.0, 0.0, 1.0]
+            if raw {
+                pixels.push((light / gains[channel]).min(1.0));
             } else {
-                [light.min(1.0), light.min(1.0), light.min(1.0), 0.37]
-            };
-            pixels.extend_from_slice(&pixel);
+                pixels.extend_from_slice(&[light.min(1.0), light.min(1.0), light.min(1.0), 0.37]);
+            }
         }
     }
     let image = InputImage::new(pixels, ImageDimensions::new(width, height).unwrap(), !raw);
@@ -197,7 +196,7 @@ fn neutral_card_scene(raw: bool, cast: [f32; 3]) -> Input {
             };
             if raw {
                 let c = cfa[(2 * (y % 2) + x % 2) as usize] as usize;
-                texels.extend_from_slice(&[rgb[c], 0.0, 0.0, 1.0]);
+                texels.push(rgb[c]);
             } else {
                 let srgb = rgb.map(|v| {
                     if v <= 0.0031308 {

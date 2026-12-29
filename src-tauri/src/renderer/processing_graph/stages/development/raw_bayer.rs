@@ -79,7 +79,7 @@ impl RawBayerDevelopmentStage {
             source_view,
             normalized_bayer_texture.view(),
             development_parameters_binding.clone(),
-            IMAGE_TEXTURE_FORMAT,
+            wgpu::TextureFormat::Rg32Float,
             None,
             "cs_main",
         );

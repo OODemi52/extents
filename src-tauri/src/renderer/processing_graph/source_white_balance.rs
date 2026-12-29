@@ -27,7 +27,7 @@ impl RawBayerDevelopmentParameters {
         let mut rgb = [0.0; 3];
         let mut counts = [0; 3];
         for (slot, limit) in clip.into_iter().enumerate() {
-            let sample = texels[4 * ((y + slot / 2) * width + x + slot % 2)];
+            let sample = texels[(y + slot / 2) * width + x + slot % 2];
             if sample >= limit {
                 return None;
             }
