@@ -1,12 +1,13 @@
 [package]
 name = "Extents"
+default-run = "Extents"
 version = "0.1.0"
 description = "Extents"
 authors = ["Oluwademilade Daniel-Akanle"]
 license = "MIT"
 repository = "https://github.com/OODemi52/extents"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.89"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -31,7 +32,10 @@ tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 base64 = "0.22.1"
 image = { version = "0.25.8" }
+lcms2 = { version = "6.3", features = ["static"] }
 imagesize = "0.14"
+# Use the same JPEG implementation as image, with strict preview validation.
+zune-jpeg = "0.5"
 dirs = "6.0.0"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tracing = "0.1.41"
@@ -54,5 +58,26 @@ tauri-plugin-window-state = "2.4.1"
 half = { version = "2.4.1", features = ["bytemuck"] }
 
 
+# Order the native background material behind the Metal photo on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSResponder", "NSView", "NSVisualEffectView", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation"] }
+
+[dev-dependencies]
+moxcms = "0.7.11"
+tiff = "0.10.3"
+
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+# Source identity is compared at open and before replacing saved edits.
+# Keep the development build responsive on large camera files too.
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package."zune-jpeg:0.5.8"]
+opt-level = 3
+
+[profile.dev.package.fast_image_resize]
+opt-level = 3

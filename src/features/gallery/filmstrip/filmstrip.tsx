@@ -1,12 +1,27 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useRef, useEffect, useMemo, useState, useCallback } from "react";
+import {
+  defaultRangeExtractor,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
+import {
+  memo,
+  useRef,
+  useEffect,
+  useMemo,
+  useCallback,
+  useLayoutEffect,
+} from "react";
 
+import { includeActiveOption } from "../active-option";
 import { usePrefetchThumbnails } from "../hooks/use-thumbnails";
 import { useScrubbing } from "../hooks/use-scrubbing";
 
 import { FilmstripItem } from "./filmstrip-item";
 
-import { useFilteredImages } from "@/features/filter/hooks/use-filtered-files";
+import {
+  getFilteredImagePaths,
+  useFilteredImages,
+} from "@/features/filter/hooks/use-filtered-files";
 import { useImageLoader } from "@/hooks/use-image-loader";
 import {
   FILMSTRIP_GAP as GAP,
@@ -17,6 +32,7 @@ import { useImageStore } from "@/store/image-store";
 
 type Density = "thumb" | "meta" | "rating" | "full";
 const PREFETCH_ITEM_BUFFER = 30;
+const EDGE_INSET = 12;
 
 function densityForSize(size: number): Density {
   if (size < 72) return "thumb";
@@ -26,33 +42,56 @@ function densityForSize(size: number): Density {
   return "full";
 }
 
-export function Filmstrip() {
+type FilmstripProps = {
+  height: number;
+};
+
+export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
   const filmstripRef = useRef<HTMLDivElement>(null);
-  const [itemSize, setItemSize] = useState(72);
-  const lastSizeRef = useRef(itemSize);
-  const { files, selectedIndex, currentFolderPath } = useImageStore();
+  const selectedPath = useImageStore((state) =>
+    state.selectedIndex !== null
+      ? (state.files[state.selectedIndex]?.path ?? null)
+      : null,
+  );
   const selectedPaths = useImageStore((state) => state.selectedPaths);
+  const deselectAll = useImageStore((state) => state.deselectAll);
   const filteredFiles = useFilteredImages();
   const { handleSelectImageByPath } = useImageLoader();
   const prefetchThumbnails = usePrefetchThumbnails();
   const { startScrubbing } = useScrubbing();
 
-  const selectedPath =
-    selectedIndex !== null ? (files[selectedIndex]?.path ?? null) : null;
+  const activeFilteredIndex = selectedPath
+    ? filteredFiles.findIndex((file) => file.path === selectedPath)
+    : -1;
+  const itemSize = Math.round(
+    Math.max(
+      FILMSTRIP_MIN_ITEM_SIZE,
+      Math.min(FILMSTRIP_MAX_ITEM_SIZE, height - GAP * 2),
+    ),
+  );
   const density = useMemo(() => densityForSize(itemSize), [itemSize]);
 
-  const filteredPaths = useMemo(
-    () => filteredFiles.map((file) => file.path),
-    [filteredFiles],
+  const filteredPaths = getFilteredImagePaths(filteredFiles);
+
+  const rangeExtractor = useCallback(
+    (range: Range) =>
+      includeActiveOption(defaultRangeExtractor(range), activeFilteredIndex),
+    [activeFilteredIndex],
   );
 
   const virtualizer = useVirtualizer({
+    rangeExtractor,
     horizontal: true,
     count: filteredFiles.length,
     getScrollElement: () => filmstripRef.current,
-    estimateSize: () => itemSize + GAP,
+    estimateSize: () => itemSize,
+    paddingStart: EDGE_INSET,
+    paddingEnd: EDGE_INSET,
+    gap: GAP,
     overscan: 5,
   });
+
+  const items = virtualizer.getVirtualItems();
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -60,12 +99,7 @@ export function Filmstrip() {
         return;
       }
 
-      const currentPath =
-        selectedIndex !== null ? (files[selectedIndex]?.path ?? null) : null;
-
-      const currentIndex = currentPath
-        ? filteredPaths.indexOf(currentPath)
-        : -1;
+      const currentPath = selectedPath;
 
       const selectByIndex = (index: number) => {
         const path = filteredPaths[index];
@@ -78,99 +112,30 @@ export function Filmstrip() {
         handleSelectImageByPath(path);
       };
 
-      const selectRelative = (delta: number) => {
-        if (delta === 0 || filteredPaths.length === 0) {
-          return;
-        }
-
-        const baseIndex =
-          currentIndex !== -1
-            ? currentIndex
-            : delta > 0
-              ? -1
-              : filteredPaths.length;
-        const nextIndex = Math.min(
-          Math.max(baseIndex + delta, 0),
-          filteredPaths.length - 1,
-        );
-
-        if (nextIndex === baseIndex) {
-          return;
-        }
-
-        selectByIndex(nextIndex);
-      };
-
-      if (event.key === "ArrowLeft") {
+      if (event.key === "Home") {
         event.preventDefault();
-        if (event.metaKey || event.ctrlKey) {
-          selectByIndex(0);
-        } else {
-          selectRelative(-1);
-        }
-      } else if (event.key === "ArrowRight") {
+        selectByIndex(0);
+      } else if (event.key === "End") {
         event.preventDefault();
-        if (event.metaKey || event.ctrlKey) {
-          selectByIndex(filteredPaths.length - 1);
-        } else {
-          selectRelative(1);
-        }
+        selectByIndex(filteredPaths.length - 1);
+      } else if (event.key === " " && currentPath) {
+        event.preventDefault();
+        handleSelectImageByPath(currentPath, "multi");
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        deselectAll();
       }
     },
     [
       filteredPaths,
       handleSelectImageByPath,
-      selectedIndex,
-      files,
+      selectedPath,
       startScrubbing,
+      deselectAll,
     ],
   );
 
-  useEffect(() => {
-    const filmstrip = filmstripRef.current;
-
-    if (!filmstrip) return;
-
-    let frame = 0;
-    let pendingHeight = 0;
-
-    const updateSize = (height: number) => {
-      const nextSize = Math.max(
-        FILMSTRIP_MIN_ITEM_SIZE,
-        Math.min(FILMSTRIP_MAX_ITEM_SIZE, height - GAP * 2),
-      );
-
-      if (Math.abs(nextSize - lastSizeRef.current) < 1) return;
-
-      lastSizeRef.current = nextSize;
-      setItemSize(nextSize);
-    };
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-
-      if (!entry) return;
-
-      pendingHeight = entry.contentRect.height;
-      if (frame) return;
-
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        updateSize(pendingHeight);
-      });
-    });
-
-    observer.observe(filmstrip);
-
-    return () => {
-      observer.disconnect();
-      if (frame) {
-        cancelAnimationFrame(frame);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (filteredFiles.length > 0) {
       virtualizer.measure();
     }
@@ -179,23 +144,23 @@ export function Filmstrip() {
   useEffect(() => {
     if (filteredFiles.length === 0) return;
 
-    const visibleItems = virtualizer.getVirtualItems();
+    const { range } = virtualizer;
 
-    if (!visibleItems.length) return;
+    if (!range) return;
 
-    const visibleIndices = new Set(visibleItems.map((item) => item.index));
-    const minIndex = Math.min(...visibleIndices);
-    const maxIndex = Math.max(...visibleIndices);
-    const startIndex = Math.max(0, minIndex - PREFETCH_ITEM_BUFFER);
+    // An offscreen active option must not extend the prefetch window.
+    const mounted = new Set(items.map((item) => item.index));
+    const buffer = PREFETCH_ITEM_BUFFER + virtualizer.options.overscan;
+    const startIndex = Math.max(0, range.startIndex - buffer);
     const endIndex = Math.min(
       filteredFiles.length - 1,
-      maxIndex + PREFETCH_ITEM_BUFFER,
+      range.endIndex + buffer,
     );
 
     const offScreenPaths: string[] = [];
 
     for (let index = startIndex; index <= endIndex; index += 1) {
-      if (visibleIndices.has(index)) {
+      if (mounted.has(index)) {
         continue;
       }
 
@@ -213,31 +178,36 @@ export function Filmstrip() {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [filteredFiles, virtualizer, prefetchThumbnails]);
+  }, [filteredFiles, items, prefetchThumbnails, virtualizer]);
 
-  useEffect(() => {
-    if (!selectedPath || filteredFiles.length === 0) return;
-    const index = filteredFiles.findIndex((file) => file.path === selectedPath);
-
-    if (index >= 0) {
-      virtualizer.scrollToIndex(index, { align: "center" });
-      filmstripRef.current?.focus({ preventScroll: true });
-    }
-  }, [selectedPath, filteredFiles, virtualizer]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = filmstripRef.current;
 
-    if (!element) return;
+    if (!element || activeFilteredIndex < 0) return;
 
-    element.scrollLeft = 0;
-    virtualizer.scrollToOffset(0);
-  }, [currentFolderPath, virtualizer]);
+    // Watch the strip itself: side panels change its width without a window resize.
+    const reveal = () =>
+      virtualizer.scrollToIndex(activeFilteredIndex, { align: "center" });
+    const observer = new ResizeObserver(reveal);
+
+    observer.observe(element);
+    reveal();
+
+    return () => observer.disconnect();
+  }, [activeFilteredIndex, selectedPath, itemSize, virtualizer]);
 
   return (
     <div
       ref={filmstripRef}
-      className="h-full overflow-x-auto overflow-y-hidden px-2 pb-2"
+      aria-activedescendant={
+        activeFilteredIndex >= 0
+          ? `filmstrip-option-${activeFilteredIndex}`
+          : undefined
+      }
+      aria-label="Filmstrip"
+      aria-multiselectable="true"
+      className="h-full overflow-x-auto overflow-y-hidden pb-2"
+      data-photo-navigation="true"
       role="listbox"
       style={{ contain: "strict" }}
       tabIndex={filteredFiles.length > 0 ? 0 : -1}
@@ -250,7 +220,7 @@ export function Filmstrip() {
           position: "relative",
         }}
       >
-        {virtualizer.getVirtualItems().map((virtualItem) => {
+        {items.map((virtualItem) => {
           const file = filteredFiles[virtualItem.index];
 
           return (
@@ -269,11 +239,14 @@ export function Filmstrip() {
                 density={density}
                 file={file}
                 index={virtualItem.index}
+                isActive={file.path === selectedPath}
                 isSelected={selectedPaths.has(file.path)}
+                itemCount={filteredFiles.length}
                 size={itemSize}
-                onSelect={(selectionMode) =>
-                  handleSelectImageByPath(file.path, selectionMode)
-                }
+                onSelect={(selectionMode) => {
+                  handleSelectImageByPath(file.path, selectionMode);
+                  filmstripRef.current?.focus({ preventScroll: true });
+                }}
               />
             </div>
           );
@@ -281,4 +254,4 @@ export function Filmstrip() {
       </div>
     </div>
   );
-}
+});

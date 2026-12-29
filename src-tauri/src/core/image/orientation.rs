@@ -20,6 +20,22 @@ pub enum Orientation {
     Rotate270,
 }
 
+impl Orientation {
+    pub(super) fn for_image(self) -> image::metadata::Orientation {
+        use image::metadata::Orientation as Target;
+        match self {
+            Self::Normal => Target::NoTransforms,
+            Self::FlipHorizontal => Target::FlipHorizontal,
+            Self::Rotate180 => Target::Rotate180,
+            Self::FlipVertical => Target::FlipVertical,
+            Self::Transpose => Target::Rotate90FlipH,
+            Self::Rotate90 => Target::Rotate90,
+            Self::Transverse => Target::Rotate270FlipH,
+            Self::Rotate270 => Target::Rotate270,
+        }
+    }
+}
+
 /// Resolves the orientation transform that should be applied to a raster file.
 ///
 /// Returns `Ok(None)` when no orientation transform is needed or no usable

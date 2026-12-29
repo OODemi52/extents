@@ -31,7 +31,7 @@ pub struct RawSource {
 
 impl RawSource {
     /// Builds a GPU-oriented RAW sensor source from rawler's decoded RAW image.
-    pub fn from_raw_image(raw_image: &RawImage, orientation: Option<Orientation>) -> Result<Self> {
+    pub fn from_raw_image(raw_image: RawImage, orientation: Option<Orientation>) -> Result<Self> {
         if raw_image.cpp != 1 {
             return Err(anyhow!(
                 "GPU RAW source currently supports one sample per photosite, got cpp={}",
@@ -76,12 +76,16 @@ impl RawSource {
             Err(error) => return Err(error),
         };
 
-        let samples = RawSamples::from_raw_image_data(&raw_image.data);
         let expected_sample_count = match dimensions.pixel_count() {
             Ok(expected_sample_count) => expected_sample_count,
             Err(error) => return Err(error),
         };
 
+        let color_matrix_anchors = match extract_camera_color_matrix_anchors(&raw_image) {
+            Ok(anchors) => anchors,
+            Err(error) => return Err(error),
+        };
+        let samples = RawSamples::from_raw_image_data(raw_image.data);
         if samples.len() != expected_sample_count {
             return Err(anyhow!(
                 "RAW sensor sample count {} does not match dimensions {}x{}",
@@ -123,11 +127,6 @@ impl RawSource {
             Err(error) => return Err(error),
         };
 
-        let color_matrix_anchors = match extract_camera_color_matrix_anchors(raw_image) {
-            Ok(color_matrix_anchors) => color_matrix_anchors,
-            Err(error) => return Err(error),
-        };
-
         Ok(Self {
             samples,
             dimensions,
@@ -141,8 +140,8 @@ impl RawSource {
             white_balance_coefficients: raw_image.wb_coeffs,
             color_matrix_anchors,
             orientation,
-            camera_make: raw_image.clean_make.clone(),
-            camera_model: raw_image.clean_model.clone(),
+            camera_make: raw_image.clean_make,
+            camera_model: raw_image.clean_model,
         })
     }
 
@@ -238,10 +237,10 @@ impl RawSamples {
         self.len() == 0
     }
 
-    fn from_raw_image_data(data: &RawImageData) -> Self {
+    fn from_raw_image_data(data: RawImageData) -> Self {
         match data {
-            RawImageData::Integer(samples) => Self::IntegerU16(samples.clone()),
-            RawImageData::Float(samples) => Self::Float32(samples.clone()),
+            RawImageData::Integer(samples) => Self::IntegerU16(samples),
+            RawImageData::Float(samples) => Self::Float32(samples),
         }
     }
 }

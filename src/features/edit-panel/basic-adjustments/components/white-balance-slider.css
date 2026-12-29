@@ -1,0 +1,41 @@
+.white-balance-slider {
+  appearance: none;
+  background: transparent;
+  margin: 0 2px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.white-balance-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 3px;
+  background: var(--wb-gradient);
+}
+
+.white-balance-slider.temperature {
+  --wb-gradient: linear-gradient(to right, #5789db, #dcb458);
+}
+
+.white-balance-slider.tint {
+  --wb-gradient: linear-gradient(to right, #4ca971, #c96ca4);
+}
+
+.white-balance-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 8px;
+  margin-top: -2px;
+  border: 1px solid #b7b7c2;
+  border-radius: 5px;
+  background: #9999a3;
+  cursor: grab;
+}
+
+.white-balance-slider:active::-webkit-slider-thumb {
+  background: #e4e4e7;
+  cursor: grabbing;
+}
+
+.white-balance-slider:disabled {
+  opacity: 0.45;
+}

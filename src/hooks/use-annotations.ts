@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 
 import { api } from "@/services/api";
 import { useFlagStore } from "@/features/annotate/flagging/store/use-flagging-store";
@@ -6,13 +6,12 @@ import { useRatingStore } from "@/features/annotate/rating/store/use-rating-stor
 import { useImageStore } from "@/store/image-store";
 
 export function useAnnotations() {
-  const files = useImageStore((selected) => selected.files);
-  const isLoading = useImageStore((selected) => selected.isLoading);
-  const paths = useMemo(() => files.map((file) => file.path), [files]);
-  const dependencyKey = useMemo(() => paths.join("|"), [paths]);
+  const paths = useImageStore((state) =>
+    state.isLoading ? null : state.filePaths,
+  );
 
   useEffect(() => {
-    if (paths.length === 0 || isLoading) return;
+    if (!paths?.length) return;
 
     let cancelled = false;
 
@@ -38,5 +37,5 @@ export function useAnnotations() {
     return () => {
       cancelled = true;
     };
-  }, [dependencyKey, isLoading, paths]);
+  }, [paths]);
 }

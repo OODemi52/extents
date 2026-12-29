@@ -28,11 +28,21 @@ pub fn column_exists(
     table_name: &str,
     column_name: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let mut statement = connection.prepare(&format!("PRAGMA table_info({table_name});"))?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    let mut statement = match connection.prepare(&format!("PRAGMA table_info({table_name});")) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
+    let rows = match statement.query_map([], |row| row.get::<_, String>(1)) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     for row in rows {
-        if row? == column_name {
+        if match row {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        } == column_name
+        {
             return Ok(true);
         }
     }

@@ -1,7 +1,41 @@
-use tauri::{LogicalSize, Manager, WebviewWindow, Wry};
+use crate::renderer::{RendererManager, RendererManagerHandle};
+use tauri::{LogicalSize, Manager, WebviewWindow, WindowEvent, Wry};
 use tauri_plugin_window_state::AppHandleExt;
+use tokio::sync::watch;
 
 const FIRST_LAUNCH_MONITOR_SCALE: f64 = 0.88;
+
+/// AppKit needs the resize callback to return before it can lay out the web view.
+/// Keep only the latest physical size while an earlier GPU frame is finishing.
+pub(crate) fn follow_window_size(window: &WebviewWindow<Wry>, renderer: RendererManagerHandle) {
+    let (sender, mut sizes) = watch::channel(tauri::PhysicalSize::new(0, 0));
+    window.on_window_event(move |event| {
+        if let WindowEvent::Resized(size) = event {
+            sender.send_replace(*size);
+        }
+    });
+
+    tauri::async_runtime::spawn(async move {
+        while sizes.changed().await.is_ok() {
+            let renderer = renderer.clone();
+            let latest = sizes.clone();
+            let resize = tauri::async_runtime::spawn_blocking(move || {
+                // Read after acquiring the renderer, since a photo load may hold it.
+                match RendererManager::lock(&renderer) {
+                    Ok(mut manager) => {
+                        let size = *latest.borrow();
+                        manager.resize_surface(size.width, size.height);
+                    }
+                    Err(error) => log::warn!("{error}"),
+                }
+            });
+            if let Err(error) = resize.await {
+                log::warn!("Window resize worker stopped: {error}");
+                return;
+            }
+        }
+    });
+}
 
 /// Applies first-launch geometry when no persisted state exists, then shows the window.
 pub(crate) fn show_main_window(window: &WebviewWindow<Wry>) -> tauri::Result<()> {
@@ -14,6 +48,10 @@ pub(crate) fn show_main_window(window: &WebviewWindow<Wry>) -> tauri::Result<()>
         Err(error) => log::warn!("Failed to inspect persisted window state: {error}"),
     }
 
+    #[cfg(target_os = "macos")]
+    if let Err(error) = super::material::install(window) {
+        log::warn!("Unable to apply the window material: {error}");
+    }
     window.show()
 }
 

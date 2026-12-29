@@ -1,9 +1,14 @@
 mod decode;
+mod icc;
 mod raster;
+#[cfg(test)]
+mod raster_tests;
 mod raw;
 
 pub use decode::decode_source_from_path;
-pub use raster::{RasterSamples, RasterSource};
+pub(in crate::core::image) use raster::decode_raster_preview;
+pub(crate) use raster::RasterEncoding;
+pub use raster::RasterSource;
 pub use raw::{RawCfaPattern, RawColorMatrixAnchor, RawLevels, RawRect, RawSamples, RawSource};
 
 /// Decoded source-domain image data before GPU upload or development.

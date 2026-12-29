@@ -1,14 +1,16 @@
+use super::thumbnail_jobs::ThumbnailJobs;
 use ignore::WalkBuilder;
 use rayon::ThreadPool;
 use rayon::ThreadPoolBuilder;
 use serde::Deserialize;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tauri::Manager;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::Semaphore;
+
+use crate::core::image::is_supported_raw_extension;
 
 #[derive(Clone, Copy, Deserialize)]
 pub enum CacheType {
@@ -32,7 +34,7 @@ pub struct CacheManager {
     thumbnail_pool: Arc<ThreadPool>,
     preview_pool: Arc<ThreadPool>,
     metadata_pool: Arc<ThreadPool>,
-    inflight_thumbnail_generation_map: Arc<Mutex<HashMap<PathBuf, watch::Sender<bool>>>>,
+    pub(crate) thumbnail_jobs: Arc<ThumbnailJobs>,
     raw_prefetch_limiter: Arc<Semaphore>,
 }
 
@@ -84,7 +86,7 @@ impl CacheManager {
             thumbnail_pool: Arc::new(thumbnail_pool),
             preview_pool: Arc::new(preview_pool),
             metadata_pool: Arc::new(metadata_pool),
-            inflight_thumbnail_generation_map: Arc::new(Mutex::new(HashMap::new())),
+            thumbnail_jobs: Arc::default(),
             raw_prefetch_limiter: Arc::new(Semaphore::new(
                 std::thread::available_parallelism()
                     .map(|count| (count.get() / 4).max(1).min(2))
@@ -100,38 +102,34 @@ impl CacheManager {
     ) -> Result<PathBuf, String> {
         let path = Path::new(original_path);
 
-        let metadata = fs::metadata(path)
-            .map_err(|error| format!("Failed to get metadata for {}: {}", original_path, error))?;
+        let metadata = match fs::metadata(path)
+            .map_err(|error| format!("Failed to get metadata for {}: {}", original_path, error))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        let modification_time = metadata.modified().map_err(|error| {
+        let modification_time = match metadata.modified().map_err(|error| {
             format!(
                 "File system doesn't support modification time for {}: {}",
                 original_path, error
             )
-        })?;
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        let modification_time_secs = modification_time
+        let modified = match modification_time
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|error| format!("System time is before UNIX EPOCH: {}", error))?
-            .as_secs();
+            .map_err(|error| format!("System time is before UNIX EPOCH: {}", error))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(error.into()),
+        };
 
         let cache_dir = self.base_cache_path.join(cache_type.sub_directory());
-
-        if !cache_dir.exists() {
-            fs::create_dir_all(&cache_dir).ok();
-        }
-
-        let mut hasher = blake3::Hasher::new();
-
-        hasher.update(original_path.as_bytes());
-
-        hasher.update(&modification_time_secs.to_le_bytes());
-
-        let hash = hasher.finalize();
-
-        let cache_filename = format!("{}.jpg", hash.to_hex());
-
-        Ok(cache_dir.join(cache_filename))
+        fs::create_dir_all(&cache_dir).map_err(|error| error.to_string())?;
+        Ok(cache_dir.join(cache_filename(original_path, modified, metadata.len())))
     }
 
     pub fn thumbnail_pool(&self) -> Arc<ThreadPool> {
@@ -146,12 +144,6 @@ impl CacheManager {
         Arc::clone(&self.metadata_pool)
     }
 
-    pub fn inflight_thumbnail_generation_map(
-        &self,
-    ) -> Arc<Mutex<HashMap<PathBuf, watch::Sender<bool>>>> {
-        Arc::clone(&self.inflight_thumbnail_generation_map)
-    }
-
     pub fn raw_prefetch_limiter(&self) -> Arc<Semaphore> {
         Arc::clone(&self.raw_prefetch_limiter)
     }
@@ -162,7 +154,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        tauri::async_runtime::spawn_blocking(move || {
+        match tauri::async_runtime::spawn_blocking(move || {
             if !path.exists() {
                 return Ok(0);
             }
@@ -188,7 +180,11 @@ impl CacheManager {
             Ok(total_size)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     }
 
     pub async fn clear_cache(&self, cache_type: CacheType) -> Result<(), String> {
@@ -197,7 +193,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        tauri::async_runtime::spawn_blocking(move || {
+        match tauri::async_runtime::spawn_blocking(move || {
             if !path_to_clear.exists() {
                 return Ok(());
             }
@@ -213,6 +209,57 @@ impl CacheManager {
             Ok(())
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
+    }
+}
+
+fn cache_filename(path: &str, modified: Duration, byte_length: u64) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(path.as_bytes());
+    hasher.update(&modified.as_secs().to_le_bytes());
+    if is_supported_raw_extension(path) {
+        hasher.update(b"raw-camera-preview-v1");
+    } else {
+        hasher.update(b"raster-srgb-v1");
+    }
+    hasher.update(&modified.subsec_nanos().to_le_bytes());
+    hasher.update(&byte_length.to_le_bytes());
+    format!("{}.jpg", hasher.finalize().to_hex())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_images_invalidate_legacy_and_same_second_cache_entries() {
+        let modified = Duration::new(42, 110);
+        let legacy = |path: &str| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(path.as_bytes());
+            hash.update(&modified.as_secs().to_le_bytes());
+            format!("{}.jpg", hash.finalize().to_hex())
+        };
+        let current = cache_filename("source.JPG", modified, 123);
+        assert_ne!(current, legacy("source.JPG"));
+        assert_ne!(current, cache_filename("source.JPG", modified, 124));
+        assert_ne!(
+            current,
+            cache_filename("source.JPG", Duration::new(42, 120), 123)
+        );
+        let canon = cache_filename("source.CR3", modified, 123);
+        assert_ne!(canon, cache_filename("source.CR3", modified, 124));
+        assert_ne!(
+            canon,
+            cache_filename("source.CR3", Duration::new(42, 120), 123)
+        );
+        assert_ne!(
+            legacy("source.CR3"),
+            cache_filename("source.CR3", modified, 123)
+        );
     }
 }

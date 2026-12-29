@@ -45,13 +45,25 @@ pub fn extract_exif_metadata(path: &str) -> Result<ExifMetadata> {
 }
 
 fn extract_raw_exif_metadata(path: &str) -> Result<ExifMetadata> {
-    let raw_file = RawSource::new(Path::new(path))
-        .with_context(|| format!("Failed to open raw file for metadata: {}", path))?;
-    let decoder = rawler::get_decoder(&raw_file)
-        .with_context(|| format!("Failed to get raw decoder for metadata: {}", path))?;
-    let metadata = decoder
+    let raw_file = match RawSource::new(Path::new(path))
+        .with_context(|| format!("Failed to open raw file for metadata: {}", path))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
+    let decoder = match rawler::get_decoder(&raw_file)
+        .with_context(|| format!("Failed to get raw decoder for metadata: {}", path))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
+    let metadata = match decoder
         .raw_metadata(&raw_file, &RawDecodeParams::default())
-        .with_context(|| format!("Failed to read raw metadata: {}", path))?;
+        .with_context(|| format!("Failed to read raw metadata: {}", path))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     let mut exif = ExifMetadata::default();
 
@@ -108,8 +120,12 @@ fn extract_raw_exif_metadata(path: &str) -> Result<ExifMetadata> {
 }
 
 fn extract_raster_exif_metadata(path: &str) -> Result<ExifMetadata> {
-    let file =
-        File::open(path).with_context(|| format!("Failed to open image for EXIF: {}", path))?;
+    let file = match File::open(path)
+        .with_context(|| format!("Failed to open image for EXIF: {}", path))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
     let mut reader = BufReader::new(file);
     let exif = Reader::new().read_from_container(&mut reader).ok();
 
@@ -179,15 +195,22 @@ fn read_dimensions_from_exif_path(path: &str) -> Option<(u32, u32)> {
 }
 
 fn read_raw_dimensions(rawfile: &RawSource, decoder: &dyn Decoder) -> Option<(u32, u32)> {
-    let raw_image = decoder
+    let raw_image = match decoder
         .raw_image(rawfile, &RawDecodeParams::default(), true)
-        .ok()?;
+        .ok()
+    {
+        Some(value) => value,
+        None => return None,
+    };
 
     Some((raw_image.width as u32, raw_image.height as u32))
 }
 
 fn read_exif_string(exif: &exif::Exif, tag: Tag) -> Option<String> {
-    let field = get_field_any(exif, tag)?;
+    let field = match get_field_any(exif, tag) {
+        Some(value) => value,
+        None => return None,
+    };
     match &field.value {
         Value::Ascii(values) => values.get(0).map(|value| {
             let value = String::from_utf8_lossy(value);
@@ -198,11 +221,19 @@ fn read_exif_string(exif: &exif::Exif, tag: Tag) -> Option<String> {
 }
 
 fn read_exif_uint(exif: &exif::Exif, tag: Tag) -> Option<u32> {
-    get_field_any(exif, tag)?.value.get_uint(0)
+    match get_field_any(exif, tag) {
+        Some(value) => value,
+        None => return None,
+    }
+    .value
+    .get_uint(0)
 }
 
 fn read_exif_rational(exif: &exif::Exif, tag: Tag) -> Option<f32> {
-    let field = get_field_any(exif, tag)?;
+    let field = match get_field_any(exif, tag) {
+        Some(value) => value,
+        None => return None,
+    };
     match &field.value {
         Value::Rational(values) => values.get(0).map(|value| value.to_f32()),
         _ => None,
@@ -210,7 +241,10 @@ fn read_exif_rational(exif: &exif::Exif, tag: Tag) -> Option<f32> {
 }
 
 fn read_exif_srational(exif: &exif::Exif, tag: Tag) -> Option<f32> {
-    let field = get_field_any(exif, tag)?;
+    let field = match get_field_any(exif, tag) {
+        Some(value) => value,
+        None => return None,
+    };
     match &field.value {
         Value::SRational(values) => values.get(0).map(|value| value.to_f32()),
         _ => None,
@@ -224,7 +258,10 @@ fn get_field_any(exif: &exif::Exif, tag: Tag) -> Option<&exif::Field> {
 }
 
 fn gps_lat_lon_to_decimal(reference: Option<&str>, coords: Option<&[Rational; 3]>) -> Option<f64> {
-    let coords = coords?;
+    let coords = match coords {
+        Some(value) => value,
+        None => return None,
+    };
     let degrees = coords[0].n as f64 / coords[0].d as f64;
     let minutes = coords[1].n as f64 / coords[1].d as f64;
     let seconds = coords[2].n as f64 / coords[2].d as f64;
@@ -238,7 +275,10 @@ fn gps_lat_lon_to_decimal(reference: Option<&str>, coords: Option<&[Rational; 3]
 }
 
 fn gps_altitude_to_decimal(reference: Option<u8>, altitude: Option<&Rational>) -> Option<f64> {
-    let altitude = altitude?;
+    let altitude = match altitude {
+        Some(value) => value,
+        None => return None,
+    };
     let mut value = altitude.n as f64 / altitude.d as f64;
 
     if matches!(reference, Some(1)) {
@@ -260,7 +300,12 @@ fn read_gps_from_exif(exif: &exif::Exif) -> Option<(Option<f64>, Option<f64>, Op
     let latitude_reference = read_exif_string(exif, Tag::GPSLatitudeRef);
     let longitude_reference = read_exif_string(exif, Tag::GPSLongitudeRef);
 
-    let latitude = match get_field_any(exif, Tag::GPSLatitude)?.value {
+    let latitude = match match get_field_any(exif, Tag::GPSLatitude) {
+        Some(value) => value,
+        None => return None,
+    }
+    .value
+    {
         Value::Rational(ref values) if values.len() >= 3 => {
             let degrees = values[0].to_f64();
             let minutes = values[1].to_f64();
@@ -274,7 +319,12 @@ fn read_gps_from_exif(exif: &exif::Exif) -> Option<(Option<f64>, Option<f64>, Op
         _ => None,
     };
 
-    let longitude = match get_field_any(exif, Tag::GPSLongitude)?.value {
+    let longitude = match match get_field_any(exif, Tag::GPSLongitude) {
+        Some(value) => value,
+        None => return None,
+    }
+    .value
+    {
         Value::Rational(ref values) if values.len() >= 3 => {
             let degrees = values[0].to_f64();
             let minutes = values[1].to_f64();

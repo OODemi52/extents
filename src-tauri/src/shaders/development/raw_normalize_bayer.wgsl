@@ -1,3 +1,5 @@
+@group(0) @binding(1)
+var output_texture: texture_storage_2d<rg32float, write>;
 
 fn raw_cfa_slot(pixel: vec2<i32>) -> u32 {
   return (u32(pixel.y % 2) * 2u) + u32(pixel.x % 2);
@@ -9,9 +11,10 @@ fn raw_sample_metadata_at(pixel: vec2<i32>) -> vec4<f32> {
   let black_level = development_parameters.black_levels[slot];
   let white_level = development_parameters.white_levels[slot];
   let sample_range = max(white_level - black_level, 0.000001);
-  let clip_epsilon = max(sample_range * 0.0005, 0.000001);
   let normalized_sample = max((source_sample - black_level) / sample_range, 0.0);
-  let clipped = select(0.0, 1.0, source_sample >= white_level - clip_epsilon);
+  let clipping_range = max(development_parameters.clipping_levels[slot] - black_level, 0.000001);
+  // Tolerate small lossy-RAW excursions without rescaling the measured signal.
+  let clipped = smoothstep(0.965, 0.997, (source_sample - black_level) / clipping_range);
 
   return vec4<f32>(normalized_sample, clipped, 0.0, 1.0);
 }

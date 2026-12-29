@@ -1,31 +1,49 @@
+use crate::core::editing::{EditRecipe, WhiteBalance, WhiteBalanceInspection};
+use crate::core::image::source::RasterEncoding;
+use crate::renderer::white_balance::{
+    raster_absolute, raster_matrix, CameraColor, Illuminant, Matrix,
+};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
+#[path = "source_white_balance.rs"]
+mod source_white_balance;
 
 /// Source-specific development parameters before GPU uniform packing.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 pub(in crate::renderer) enum DevelopmentParameters {
     Raster(RasterDevelopmentParameters),
-    RawBayer(RawBayerDevelopmentParameters),
+    RawBayer(Box<RawBayerDevelopmentParameters>),
 }
 
-/// Development parameters for raster sRGB source input.
+/// Development parameters for rendered RGB or grayscale source pixels.
 #[derive(Debug, Copy, Clone)]
-pub(in crate::renderer) struct RasterDevelopmentParameters;
+pub(in crate::renderer) struct RasterDevelopmentParameters {
+    encoding: RasterEncoding,
+    automatic: Option<Illuminant>,
+}
 
 /// Development parameters for one-plane 2x2 Bayer RAW source input.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 pub(in crate::renderer) struct RawBayerDevelopmentParameters {
     cfa_pattern: [u32; 4],
     black_levels: [f32; 4],
     white_levels: [f32; 4],
-    white_balance: [f32; 3],
-    camera_to_working: [[f32; 3]; 3],
+    clipping_levels: [f32; 4],
+    color: CameraColor,
+    automatic: Option<Illuminant>,
 }
 
 impl DevelopmentParameters {
     /// Packs neutral development parameters for raster sRGB source input.
     pub(in crate::renderer) fn from_raster_srgb() -> Self {
-        Self::Raster(RasterDevelopmentParameters)
+        Self::from_raster(RasterEncoding::Srgb)
+    }
+
+    pub(in crate::renderer) fn from_raster(encoding: RasterEncoding) -> Self {
+        Self::Raster(RasterDevelopmentParameters {
+            encoding,
+            automatic: None,
+        })
     }
 
     /// Packs source-development parameters for a one-plane 2x2 Bayer RAW source.
@@ -33,23 +51,52 @@ impl DevelopmentParameters {
         cfa_pattern: [u32; 4],
         black_levels: [f32; 4],
         white_levels: [f32; 4],
-        white_balance: [f32; 3],
-        camera_to_working: [[f32; 3]; 3],
+        clipping_levels: [f32; 4],
+        color: CameraColor,
     ) -> Self {
-        Self::RawBayer(RawBayerDevelopmentParameters {
+        Self::RawBayer(Box::new(RawBayerDevelopmentParameters {
             cfa_pattern,
             black_levels,
             white_levels,
-            white_balance,
-            camera_to_working,
-        })
+            clipping_levels,
+            color,
+            automatic: None,
+        }))
     }
 
-    fn to_uniform_block(self) -> DevelopmentUniformBlock {
+    fn to_uniform_block(&self, recipe: &EditRecipe) -> DevelopmentUniformBlock {
+        let mut block = DevelopmentUniformBlock::raster_srgb();
+        let absolute = recipe
+            .white_balance
+            .map(|selection| self.resolve(selection));
         match self {
-            Self::Raster(_) => DevelopmentUniformBlock::raster_srgb(),
-            Self::RawBayer(parameters) => DevelopmentUniformBlock::raw_bayer(parameters),
+            Self::Raster(raster) => {
+                block.raster_is_working =
+                    u32::from(raster.encoding == RasterEncoding::LinearRec2020);
+                if let Some(white) = absolute {
+                    if white != self.shot() {
+                        block.set_matrix(raster_absolute(white));
+                        block.white_balance[3] = 1.0;
+                    }
+                } else if recipe.temperature != 0.0 || recipe.tint != 0.0 {
+                    block.set_matrix(raster_matrix(recipe.temperature, recipe.tint));
+                    block.white_balance[3] = 1.0;
+                }
+            }
+            Self::RawBayer(raw) => {
+                let color = match absolute {
+                    Some(white) => raw.color.absolute_transform(white),
+                    None => raw.color.transform(recipe.temperature, recipe.tint),
+                };
+                block.cfa_pattern = raw.cfa_pattern;
+                block.black_levels = raw.black_levels;
+                block.white_levels = raw.white_levels;
+                block.clipping_levels = raw.clipping_levels;
+                block.white_balance[..3].copy_from_slice(&color.gains);
+                block.set_matrix(color.matrix);
+            }
         }
+        block
     }
 }
 
@@ -74,6 +121,10 @@ struct DevelopmentUniformBlock {
     camera_to_working_red: [f32; 4],
     camera_to_working_green: [f32; 4],
     camera_to_working_blue: [f32; 4],
+    // The following vec4 starts on a 16-byte boundary in WGSL.
+    raster_is_working: u32,
+    _padding: [u32; 3],
+    clipping_levels: [f32; 4],
 }
 
 impl DevelopmentUniformBlock {
@@ -86,39 +137,16 @@ impl DevelopmentUniformBlock {
             camera_to_working_red: [1.0, 0.0, 0.0, 0.0],
             camera_to_working_green: [0.0, 1.0, 0.0, 0.0],
             camera_to_working_blue: [0.0, 0.0, 1.0, 0.0],
+            raster_is_working: 0,
+            _padding: [0; 3],
+            clipping_levels: [1.0; 4],
         }
     }
 
-    fn raw_bayer(parameters: RawBayerDevelopmentParameters) -> Self {
-        Self {
-            cfa_pattern: parameters.cfa_pattern,
-            black_levels: parameters.black_levels,
-            white_levels: parameters.white_levels,
-            white_balance: [
-                parameters.white_balance[0],
-                parameters.white_balance[1],
-                parameters.white_balance[2],
-                0.0,
-            ],
-            camera_to_working_red: [
-                parameters.camera_to_working[0][0],
-                parameters.camera_to_working[0][1],
-                parameters.camera_to_working[0][2],
-                0.0,
-            ],
-            camera_to_working_green: [
-                parameters.camera_to_working[1][0],
-                parameters.camera_to_working[1][1],
-                parameters.camera_to_working[1][2],
-                0.0,
-            ],
-            camera_to_working_blue: [
-                parameters.camera_to_working[2][0],
-                parameters.camera_to_working[2][1],
-                parameters.camera_to_working[2][2],
-                0.0,
-            ],
-        }
+    fn set_matrix(&mut self, matrix: Matrix) {
+        self.camera_to_working_red[..3].copy_from_slice(&matrix[0]);
+        self.camera_to_working_green[..3].copy_from_slice(&matrix[1]);
+        self.camera_to_working_blue[..3].copy_from_slice(&matrix[2]);
     }
 }
 
@@ -130,29 +158,72 @@ impl Default for DevelopmentUniformBlock {
 
 /// GPU uniform buffer for graph-owned development parameters.
 pub(super) struct DevelopmentParametersBuffer {
-    parameters: DevelopmentUniformBlock,
+    source: DevelopmentParameters,
+    camera_white_balance: Option<[f32; 3]>,
     buffer: wgpu::Buffer,
 }
 
 impl DevelopmentParametersBuffer {
-    /// Creates a uniform buffer initialized with neutral development parameters.
     pub(super) fn new(device: &wgpu::Device) -> Self {
-        let parameters = DevelopmentUniformBlock::default();
-
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Development Parameters Buffer"),
-            contents: bytemuck::cast_slice(&[parameters]),
+            contents: bytemuck::bytes_of(&DevelopmentUniformBlock::default()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-
-        Self { parameters, buffer }
+        Self {
+            source: DevelopmentParameters::default(),
+            camera_white_balance: None,
+            buffer,
+        }
     }
 
-    /// Updates the live development parameters used by graph stages.
-    pub(super) fn update(&mut self, queue: &wgpu::Queue, parameters: DevelopmentParameters) {
-        self.parameters = parameters.to_uniform_block();
+    pub(super) fn set_source(
+        &mut self,
+        queue: &wgpu::Queue,
+        source: DevelopmentParameters,
+        recipe: &EditRecipe,
+    ) {
+        self.source = source;
+        self.update(queue, recipe);
+    }
 
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[self.parameters]));
+    pub(super) fn update(&mut self, queue: &wgpu::Queue, recipe: &EditRecipe) {
+        let block = self.source.to_uniform_block(recipe);
+        self.camera_white_balance = match self.source {
+            DevelopmentParameters::RawBayer(_) => Some([
+                block.white_balance[0],
+                block.white_balance[1],
+                block.white_balance[2],
+            ]),
+            DevelopmentParameters::Raster(_) => None,
+        };
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&block));
+    }
+
+    pub(super) fn camera_white_balance(&self) -> Option<[f32; 3]> {
+        self.camera_white_balance
+    }
+
+    pub(super) fn inspect_white_balance(&self, recipe: &EditRecipe) -> WhiteBalanceInspection {
+        self.source.inspect_white_balance(recipe)
+    }
+
+    pub(super) fn solve_white_balance_sample(&self, rgb: [f32; 3]) -> anyhow::Result<WhiteBalance> {
+        self.source.solve_white_balance_sample(rgb)
+    }
+
+    pub(super) fn raster_encoding(&self) -> Option<RasterEncoding> {
+        match &self.source {
+            DevelopmentParameters::Raster(raster) => Some(raster.encoding),
+            DevelopmentParameters::RawBayer(_) => None,
+        }
+    }
+
+    pub(super) fn raw_pick_clip_levels(&self) -> Option<[f32; 4]> {
+        match &self.source {
+            DevelopmentParameters::RawBayer(raw) => Some(raw.pick_clip_levels()),
+            DevelopmentParameters::Raster(_) => None,
+        }
     }
 
     /// Returns this buffer as a bindable uniform resource.
@@ -163,23 +234,37 @@ impl DevelopmentParametersBuffer {
 
 /// Graph-owned adjustment parameters consumed by GPU adjustment stages.
 #[repr(C)]
-#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+#[derive(Debug, Copy, Clone, PartialEq, Pod, Zeroable)]
 pub(super) struct AdjustmentParameters {
     exposure: [f32; 4],
+    tones: [f32; 4],
+    chroma: [f32; 4],
 }
 
 impl AdjustmentParameters {
-    /// Packs the current exposure value into a 16-byte uniform block.
-    pub(super) fn from_exposure_ev(exposure_ev: f32) -> Self {
+    /// Base and user exposure are applied together in scene light.
+    pub(super) fn from_recipe(recipe: &EditRecipe, base_exposure_ev: f32) -> Self {
         Self {
-            exposure: [exposure_ev, 0.0, 0.0, 0.0],
+            exposure: [
+                recipe.exposure_ev,
+                base_exposure_ev,
+                recipe.highlights / 100.0,
+                recipe.shadows / 100.0,
+            ],
+            tones: [
+                recipe.contrast / 100.0,
+                recipe.whites / 100.0,
+                recipe.blacks / 100.0,
+                0.0,
+            ],
+            chroma: [recipe.saturation / 100.0, recipe.vibrance / 100.0, 0.0, 0.0],
         }
     }
 }
 
 impl Default for AdjustmentParameters {
     fn default() -> Self {
-        Self { exposure: [0.0; 4] }
+        Self::from_recipe(&EditRecipe::default(), 0.0)
     }
 }
 
@@ -204,10 +289,14 @@ impl AdjustmentParametersBuffer {
     }
 
     /// Updates the live adjustment parameters used by graph stages.
-    pub(super) fn update(&mut self, queue: &wgpu::Queue, parameters: AdjustmentParameters) {
+    pub(super) fn update(&mut self, queue: &wgpu::Queue, parameters: AdjustmentParameters) -> bool {
+        if self.parameters == parameters {
+            return false;
+        }
         self.parameters = parameters;
 
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[self.parameters]));
+        true
     }
 
     /// Returns this buffer as a bindable uniform resource.
@@ -221,31 +310,24 @@ impl AdjustmentParametersBuffer {
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
 pub(super) struct OutputTransformParameters {
     display: [u32; 4],
-    render: [f32; 4],
 }
 
 impl OutputTransformParameters {
-    /// Packs the current output transform settings into a uniform block.
-    pub(super) fn from_output_transform(display_intent: u32, base_exposure_ev: f32) -> Self {
+    pub(super) fn from_output_transform(display_intent: u32) -> Self {
         Self {
             display: [display_intent, 0, 0, 0],
-            render: [base_exposure_ev, 0.0, 0.0, 0.0],
         }
     }
 }
 
 impl Default for OutputTransformParameters {
     fn default() -> Self {
-        Self {
-            display: [0; 4],
-            render: [0.0; 4],
-        }
+        Self::from_output_transform(0)
     }
 }
 
 /// GPU uniform buffer for graph-owned output transform parameters.
 pub(super) struct OutputTransformParametersBuffer {
-    parameters: OutputTransformParameters,
     buffer: wgpu::Buffer,
 }
 
@@ -260,14 +342,12 @@ impl OutputTransformParametersBuffer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        Self { parameters, buffer }
+        Self { buffer }
     }
 
     /// Updates the live output transform parameters used by graph stages.
-    pub(super) fn update(&mut self, queue: &wgpu::Queue, parameters: OutputTransformParameters) {
-        self.parameters = parameters;
-
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[self.parameters]));
+    pub(super) fn update(&self, queue: &wgpu::Queue, parameters: OutputTransformParameters) {
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[parameters]));
     }
 
     /// Returns this buffer as a bindable uniform resource.

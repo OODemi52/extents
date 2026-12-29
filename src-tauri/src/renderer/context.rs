@@ -64,9 +64,7 @@ impl SurfaceContext {
             Err(error) => return Err(error),
         };
 
-        // Note: our surface target is the background of the window
-        // Due to this, the app will not work if the main window background
-        // is set to be transparent
+        // The native surface sits behind the transparent web view.
         let surface = match gpu.instance.create_surface(window) {
             Ok(surface) => surface,
             Err(error) => return Err(anyhow!("failed to create renderer surface: {error}")),
@@ -99,6 +97,17 @@ impl SurfaceContext {
             None => return Err(anyhow!("renderer surface exposes no supported alpha modes")),
         };
 
+        // Metal exposes post-multiplied alpha for a nonopaque CAMetalLayer.
+        #[cfg(target_os = "macos")]
+        let alpha_mode = if surface_capabilities
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+        {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else {
+            alpha_mode
+        };
+
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
@@ -118,6 +127,11 @@ impl SurfaceContext {
     /// Returns the texture format used by the window surface.
     pub fn format(&self) -> wgpu::TextureFormat {
         self.config.format
+    }
+
+    pub(super) fn transparent(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.config.alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied
     }
 
     /// Returns the current configured surface width.

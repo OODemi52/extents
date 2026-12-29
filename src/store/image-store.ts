@@ -5,13 +5,25 @@ import { FileMetadata } from "../types/image";
 
 import { useImageTransformStore } from "./transform-store";
 
+export type FileCollectionChange = {
+  kind: "replace" | "append" | "update";
+  previousRevision: number;
+  revision: number;
+  startIndex: number;
+};
+
 interface ImageStore {
   files: FileMetadata[];
+  // Metadata queries depend on membership, not on thumbnail or save updates.
+  filePaths: string[];
+  fileCollectionRevision: number;
+  lastFileCollectionChange: FileCollectionChange | null;
   selectedIndex: number | null;
   selectedPaths: Set<string>;
   currentImageData: string | null;
   isLoading: boolean;
   isScrubbing: boolean;
+  folderScanError: string | null;
 
   currentFolderPath: string | null;
   folderList: string[];
@@ -30,6 +42,8 @@ interface ImageStore {
   setCurrentImageData: (data: string | null) => void;
   setIsLoading: (loading: boolean) => void;
   setIsScrubbing: (scrubbing: boolean) => void;
+  setFolderScanError: (error: string | null) => void;
+  markEdited: (path: string) => void;
   setThumbnailPath: (originalPath: string, cachePath: string) => void;
 
   setCurrentFolderPath: (path: string | null) => void;
@@ -55,8 +69,35 @@ const resetTransformIfChanged = (
   }
 };
 
-const findIndexByPath = (state: Pick<ImageStore, "files">, path: string) =>
-  state.files.findIndex((file) => file.path === path);
+function resolveSelection(
+  state: ImageSelectionState,
+  selectedPaths: Set<string>,
+  files = state.files,
+) {
+  const currentPath =
+    state.selectedIndex === null
+      ? null
+      : getPathAtIndex(state, state.selectedIndex);
+  const activePath =
+    currentPath && selectedPaths.has(currentPath)
+      ? currentPath
+      : (selectedPaths.values().next().value ?? null);
+
+  if (activePath !== currentPath)
+    useImageTransformStore.getState().resetTransform();
+  if (activePath === null) return { selectedIndex: null, selectedPaths };
+
+  const selectedIndex =
+    activePath === currentPath && files === state.files
+      ? state.selectedIndex
+      : files.findIndex((file) => file.path === activePath);
+
+  if (selectedIndex === -1) {
+    return { selectedIndex: null, selectedPaths: new Set<string>() };
+  }
+
+  return { selectedIndex, selectedPaths };
+}
 
 const getRelativeIndex = (state: ImageIndexState, delta: number) => {
   const total = state.files.length;
@@ -116,66 +157,103 @@ export const useImageStore = create<ImageStore>((set, get) => {
         nextSelected.add(path);
       }
 
-      return { selectedPaths: nextSelected };
+      return resolveSelection(state, nextSelected);
     });
   };
 
-  const setActiveIndexFromPath = (state: ImageSelectionState, path: string) => {
-    const index = findIndexByPath(state, path);
+  const updateFile = (
+    path: string,
+    patch: { edited: true } | { thumbnailPath: string },
+  ) => {
+    set((state) => {
+      const index = state.files.findIndex((file) => file.path === path);
+      const file = state.files[index];
 
-    if (index < 0) {
-      return null;
-    }
+      if (
+        !file ||
+        ("edited" in patch
+          ? file.edited
+          : file.thumbnailPath === patch.thumbnailPath)
+      ) {
+        return state;
+      }
+      const files = [...state.files];
+      const revision = state.fileCollectionRevision + 1;
 
-    resetTransformIfChanged(state, index);
+      files[index] = { ...file, ...patch };
 
-    return index;
+      return {
+        files,
+        fileCollectionRevision: revision,
+        lastFileCollectionChange: {
+          kind: "update",
+          previousRevision: state.fileCollectionRevision,
+          revision,
+          startIndex: index,
+        },
+      };
+    });
   };
 
   return {
     files: [],
+    filePaths: [],
+    fileCollectionRevision: 0,
+    lastFileCollectionChange: null,
     selectedIndex: null,
     selectedPaths: new Set(),
     currentImageData: null,
     isLoading: false,
     isScrubbing: false,
+    folderScanError: null,
 
     currentFolderPath: null,
     folderList: [],
 
     setFiles: (list) =>
       set((state) => {
-        const nextPaths = new Set(list.map((file) => file.path));
+        const filePaths = list.map((file) => file.path);
+        const nextPaths = new Set(filePaths);
         const nextSelectedPaths = new Set(
           [...state.selectedPaths].filter((path) => nextPaths.has(path)),
         );
+        const revision = state.fileCollectionRevision + 1;
 
-        return { files: list, selectedPaths: nextSelectedPaths };
+        return {
+          files: list,
+          filePaths,
+          fileCollectionRevision: revision,
+          lastFileCollectionChange: {
+            kind: "replace",
+            previousRevision: state.fileCollectionRevision,
+            revision,
+            startIndex: 0,
+          },
+          ...resolveSelection(state, nextSelectedPaths, list),
+        };
       }),
-    appendFiles: (list) =>
-      set((state) => ({
-        files: [...state.files, ...list],
-      })),
-    setSelectedIndex: (index: number | null) => {
-      if (index === null) {
-        set({ selectedIndex: null, selectedPaths: new Set() });
-
-        return;
-      }
+    appendFiles: (list) => {
+      if (!list.length) return;
 
       set((state) => {
-        if (index < 0 || index >= state.files.length) {
-          return {};
-        }
+        const revision = state.fileCollectionRevision + 1;
 
-        if (index === state.selectedIndex) {
-          return {};
-        }
-
-        resetTransformIfChanged(state, index);
-
-        return { selectedIndex: index };
+        return {
+          files: [...state.files, ...list],
+          filePaths: [...state.filePaths, ...list.map((file) => file.path)],
+          fileCollectionRevision: revision,
+          lastFileCollectionChange: {
+            kind: "append",
+            previousRevision: state.fileCollectionRevision,
+            revision,
+            startIndex: state.files.length,
+          },
+        };
       });
+    },
+    setSelectedIndex: (index) => {
+      if (index === null) get().deselectAll();
+      else selectSingleByIndex(index);
     },
     selectSingleByIndex,
     toggleSelectionByIndex,
@@ -205,76 +283,32 @@ export const useImageStore = create<ImageStore>((set, get) => {
 
       selectSingleByIndex(lastIndex);
     },
-    selectAll: (paths) => {
-      if (!paths.length) {
-        return;
-      }
-
-      set((state) => {
-        const nextSelected = new Set(paths);
-        let nextIndex = state.selectedIndex;
-
-        if (nextIndex === null) {
-          const firstPath = paths[0];
-          const index = setActiveIndexFromPath(state, firstPath);
-
-          if (index !== null) {
-            nextIndex = index;
-          }
-        }
-
-        return { selectedIndex: nextIndex, selectedPaths: nextSelected };
-      });
-    },
-    selectInverse: (paths) => {
-      if (!paths.length) {
-        return;
-      }
-
-      set((state) => {
-        const nextSelected = new Set(state.selectedPaths);
-
-        for (const path of paths) {
-          if (nextSelected.has(path)) {
-            nextSelected.delete(path);
-          } else {
-            nextSelected.add(path);
-          }
-        }
-
-        let nextIndex = state.selectedIndex;
-
-        if (nextIndex === null && nextSelected.size > 0) {
-          const firstSelected = paths.find((path) => nextSelected.has(path));
-
-          if (firstSelected) {
-            const index = setActiveIndexFromPath(state, firstSelected);
-
-            if (index !== null) {
-              nextIndex = index;
-            }
-          }
-        }
-
-        return { selectedIndex: nextIndex, selectedPaths: nextSelected };
-      });
-    },
-    deselectAll: () =>
+    selectAll: (paths) =>
+      set((state) => resolveSelection(state, new Set(paths))),
+    selectInverse: (paths) =>
       set((state) =>
-        state.selectedPaths.size ? { selectedPaths: new Set() } : {},
+        resolveSelection(
+          state,
+          new Set(paths.filter((path) => !state.selectedPaths.has(path))),
+        ),
       ),
+    deselectAll: () =>
+      set((state) => {
+        if (state.selectedIndex === null && state.selectedPaths.size === 0) {
+          return {};
+        }
+
+        useImageTransformStore.getState().resetTransform();
+
+        return { selectedIndex: null, selectedPaths: new Set() };
+      }),
     setCurrentImageData: (data) => set({ currentImageData: data }),
     setIsLoading: (loading) => set({ isLoading: loading }),
     setIsScrubbing: (scrubbing) => set({ isScrubbing: scrubbing }),
-    setThumbnailPath: (originalPath, cachePath) => {
-      set((state) => ({
-        files: state.files.map((file) =>
-          file.path === originalPath
-            ? { ...file, thumbnailPath: convertFileSrc(cachePath) }
-            : file,
-        ),
-      }));
-    },
+    setFolderScanError: (error) => set({ folderScanError: error }),
+    markEdited: (path) => updateFile(path, { edited: true }),
+    setThumbnailPath: (originalPath, cachePath) =>
+      updateFile(originalPath, { thumbnailPath: convertFileSrc(cachePath) }),
 
     setCurrentFolderPath: (path) => set({ currentFolderPath: path }),
     setFolderList: (folders) => set({ folderList: folders }),

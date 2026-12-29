@@ -1,7 +1,14 @@
 import { FileAnnotation, FlagEntry, RatingEntry } from "./file-annotations";
 import { ImageExifEntry } from "./exif";
 import { HistogramData } from "./histogram";
-import { InspectionSnapshot } from "./inspection";
+import {
+  DisplayScope,
+  DisplayScopeRequest,
+  GamutScope,
+  GamutScopeRequest,
+  InspectionSnapshot,
+  WhiteBalanceInspection,
+} from "./inspection";
 import {
   CaptureInspectionCheckpointArtifactRequest,
   CreateInspectionCheckpointSetRequest,
@@ -10,9 +17,20 @@ import {
 } from "./inspection-checkpoint";
 import { TreeNode } from "./file-system";
 import { CacheType } from "./settings";
-import { Sidecar } from "./sidecar";
+import { EditRecipe, Sidecar, WhiteBalance } from "./sidecar";
 
 export interface CommandArgs {
+  get_display_scope: DisplayScopeRequest & { packed?: boolean };
+  get_gamut_scope: GamutScopeRequest & { packed?: boolean };
+  get_source_white_balance: { path: string; recipe: EditRecipe };
+  set_frame_opening: {
+    bounds: {
+      rect: [left: number, top: number, right: number, bottom: number];
+      radius: number;
+    } | null;
+  };
+  set_clipping_preview: { shadows: boolean; highlights: boolean };
+  pick_white_balance: { path: string; x: number; y: number };
   get_home_dir: null;
   get_children_dir_paths: { rootDirPath: string | null; scanLevel: number };
   get_thumbnail: { path: string };
@@ -24,15 +42,18 @@ export interface CommandArgs {
   resize_surface: { width: number; height: number };
   load_image: {
     path: string;
-    previewPath?: string | null;
+    sidecar?: Sidecar;
     viewportX: number;
     viewportY: number;
     viewportWidth: number;
     viewportHeight: number;
-    deferFullImageLoad?: boolean | null;
   };
   start_full_image_load: { path: string; requestId: number };
-  swap_requested_texture: { path: string; requestId: number };
+  swap_requested_texture: {
+    sourcePath: string;
+    path: string;
+    requestId: number;
+  };
   update_viewport: { x: number; y: number; width: number; height: number };
   update_transform: { scale: number; offsetX: number; offsetY: number };
   render_frame: null;
@@ -59,6 +80,18 @@ export interface CommandArgs {
   };
   delete_all_inspection_checkpoints: null;
   set_render_state: { stateStr: "active" | "idle" | "paused" };
+  suspend_renderer_presentation: null;
+  resume_renderer_presentation: {
+    path: string;
+    requestId: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    scale: number;
+    offsetX: number;
+    offsetY: number;
+  };
   clear_renderer: null;
   set_ratings: { entries: RatingEntry[] };
   set_flags: { entries: FlagEntry[] };
@@ -68,10 +101,16 @@ export interface CommandArgs {
   clear_cache: { cacheType: CacheType };
   load_sidecar: { path: string };
   save_sidecar: { path: string; sidecar: Sidecar };
-  sync_sidecar: { sidecar: Sidecar };
+  sync_sidecar: { path: string; sidecar: Sidecar };
 }
 
 export interface CommandReturn {
+  get_display_scope: ArrayBuffer | number[] | DisplayScope | null;
+  get_gamut_scope: ArrayBuffer | number[] | GamutScope | null;
+  get_source_white_balance: WhiteBalanceInspection | null;
+  set_frame_opening: void;
+  set_clipping_preview: void;
+  pick_white_balance: WhiteBalance;
   get_home_dir: string;
   get_children_dir_paths: TreeNode[];
   get_thumbnail: string;
@@ -82,7 +121,7 @@ export interface CommandReturn {
   init_renderer: void;
   resize_surface: void;
   load_image: number;
-  start_full_image_load: void;
+  start_full_image_load: { profileFallback: boolean };
   swap_requested_texture: void;
   update_viewport: void;
   update_transform: void;
@@ -97,6 +136,8 @@ export interface CommandReturn {
   delete_inspection_checkpoints_for_source: void;
   delete_all_inspection_checkpoints: void;
   set_render_state: void;
+  suspend_renderer_presentation: void;
+  resume_renderer_presentation: void;
   clear_renderer: void;
   set_ratings: void;
   set_flags: void;
@@ -105,6 +146,6 @@ export interface CommandReturn {
   get_cache_size: number;
   clear_cache: void;
   load_sidecar: Sidecar;
-  save_sidecar: void;
+  save_sidecar: Sidecar["revision"];
   sync_sidecar: void;
 }

@@ -19,7 +19,7 @@ pub struct ImageExifEntry {
 
 /// Initializes the image EXIF cache table.
 pub fn init_exif_table(connection: &Connection) -> Result<(), Box<dyn Error>> {
-    connection.execute(
+    match connection.execute(
         "
         CREATE TABLE IF NOT EXISTS image_exif (
             file_path TEXT PRIMARY KEY,
@@ -30,12 +30,18 @@ pub fn init_exif_table(connection: &Connection) -> Result<(), Box<dyn Error>> {
         );
         ",
         [],
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    connection.execute(
+    match connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_image_exif_path ON image_exif(file_path);",
         [],
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(())
 }
@@ -56,25 +62,49 @@ pub fn get_exif_entries(
         placeholders
     );
 
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = match connection.prepare(&sql) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    let rows = statement.query_map(rusqlite::params_from_iter(paths), |row| {
-        let metadata_json: String = row.get(3)?;
+    let rows = match statement.query_map(rusqlite::params_from_iter(paths), |row| {
+        let metadata_json: String = match row.get(3) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
         let metadata: ExifMetadata =
-            serde_json::from_str(&metadata_json).map_err(json_to_sql_error)?;
+            match serde_json::from_str(&metadata_json).map_err(json_to_sql_error) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
         Ok(ImageExifEntry {
-            file_path: row.get(0)?,
-            file_size: row.get(1)?,
-            modified_time: row.get(2)?,
+            file_path: match row.get(0) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
+            file_size: match row.get(1) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
+            modified_time: match row.get(2) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
             metadata,
         })
-    })?;
+    }) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     let mut results = Vec::new();
 
     for row in rows {
-        results.push(row?);
+        results.push(match row {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        });
     }
 
     Ok(results)
@@ -90,10 +120,13 @@ pub fn upsert_exif_entries(
     }
 
     let timestamp = now_timestamp();
-    let transaction = connection.transaction()?;
+    let transaction = match connection.transaction() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     {
-        let mut statement = transaction.prepare(
+        let mut statement = match transaction.prepare(
             "
             INSERT INTO image_exif (file_path, file_size, modified_time, metadata_json, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5)
@@ -103,21 +136,33 @@ pub fn upsert_exif_entries(
                 metadata_json=excluded.metadata_json,
                 updated_at=excluded.updated_at;
             ",
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
         for entry in entries {
-            let metadata_json = serde_json::to_string(&entry.metadata)?;
-            statement.execute(params![
+            let metadata_json = match serde_json::to_string(&entry.metadata) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
+            match statement.execute(params![
                 entry.file_path,
                 entry.file_size,
                 entry.modified_time,
                 metadata_json,
                 timestamp
-            ])?;
+            ]) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
         }
     }
 
-    transaction.commit()?;
+    match transaction.commit() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     info!("[exif] persisted entries count={}", entries.len());
 
@@ -143,11 +188,18 @@ pub fn refresh_exif_entries(
     }
 
     let existing_entries = {
-        let connection = db
+        let connection = match db
             .connection
             .lock()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))?;
-        get_exif_entries(&connection, paths)?
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
+        match get_exif_entries(&connection, paths) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
     let existing_entries_map = map_exif_entries_by_path(&existing_entries);
@@ -187,24 +239,38 @@ pub fn refresh_exif_entries(
     }
 
     if !pending_upserts.is_empty() {
-        let mut connection = db
+        let mut connection = match db
             .connection
             .lock()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))?;
-        upsert_exif_entries(&mut *connection, &pending_upserts)?;
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error.to_string()))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
+        match upsert_exif_entries(&mut *connection, &pending_upserts) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
     }
 
     Ok(results)
 }
 
 fn read_file_signature(path: &str) -> Option<(i64, i64)> {
-    let metadata = fs::metadata(path).ok()?;
-    let modified_at = metadata.modified().ok()?;
+    let metadata = match fs::metadata(path).ok() {
+        Some(value) => value,
+        None => return None,
+    };
+    let modified_at = match metadata.modified().ok() {
+        Some(value) => value,
+        None => return None,
+    };
 
-    let modified_time = modified_at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
+    let modified_time = match modified_at.duration_since(SystemTime::UNIX_EPOCH).ok() {
+        Some(value) => value,
+        None => return None,
+    }
+    .as_secs() as i64;
 
     Some((modified_time, metadata.len() as i64))
 }

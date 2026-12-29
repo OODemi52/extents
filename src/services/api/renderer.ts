@@ -1,6 +1,11 @@
 import type { CommandArgs } from "@/types/commands";
 
 import { invokeTauri } from "./_client";
+import {
+  canPackScopes,
+  decodeDisplayScope,
+  decodeGamutScope,
+} from "./scope-packet";
 
 export type RenderState = CommandArgs["set_render_state"]["stateStr"];
 
@@ -8,6 +13,13 @@ export const initRenderer = () => invokeTauri("init_renderer", null);
 
 export const setRenderState = (args: CommandArgs["set_render_state"]) =>
   invokeTauri("set_render_state", args);
+
+export const suspendPresentation = () =>
+  invokeTauri("suspend_renderer_presentation", null);
+
+export const resumePresentation = (
+  args: CommandArgs["resume_renderer_presentation"],
+) => invokeTauri("resume_renderer_presentation", args);
 
 export const syncViewport = (args: CommandArgs["update_viewport"]) =>
   invokeTauri("update_viewport", args);
@@ -37,5 +49,31 @@ export const renderFrame = () => invokeTauri("render_frame", null);
 export const shouldRenderFrame = () => invokeTauri("should_render_frame", null);
 
 export const getInspection = () => invokeTauri("get_renderer_inspection", null);
+
+export const getGamutScope = async (args: CommandArgs["get_gamut_scope"]) =>
+  decodeGamutScope(
+    await invokeTauri("get_gamut_scope", { ...args, packed: canPackScopes() }),
+  );
+
+export const getDisplayScope = async (args: CommandArgs["get_display_scope"]) =>
+  decodeDisplayScope(
+    await invokeTauri("get_display_scope", {
+      ...args,
+      packed: canPackScopes(),
+    }),
+  );
+
+export const getSourceWhiteBalance = (
+  args: CommandArgs["get_source_white_balance"],
+) => invokeTauri("get_source_white_balance", args);
+
+export const pickWhiteBalance = (args: CommandArgs["pick_white_balance"]) =>
+  invokeTauri("pick_white_balance", args);
+
+export const setFrameOpening = (args: CommandArgs["set_frame_opening"]) =>
+  invokeTauri("set_frame_opening", args);
+
+export const setClippingPreview = (args: CommandArgs["set_clipping_preview"]) =>
+  invokeTauri("set_clipping_preview", args);
 
 export const clearRenderer = () => invokeTauri("clear_renderer", null);

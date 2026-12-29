@@ -4,6 +4,7 @@ export type FileMetadata = {
   width: number | null;
   height: number | null;
   fileSize: number;
+  edited: boolean;
   thumbnailPath?: string;
 };
 

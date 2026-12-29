@@ -120,6 +120,8 @@ if ! cmp -s \
   exit 1
 fi
 
+cp "$repository_root/LICENSE" "$output_directory/EXTENTS-LICENSE.txt"
+cp "$repository_root/public/Inter-OFL.txt" "$output_directory/Inter-OFL.txt"
 cp "$repository_root/legal/THIRD_PARTY_NOTICES.md" \
   "$output_directory/THIRD_PARTY_NOTICES.md"
 cp "$repository_root/legal/LICENSING.md" \

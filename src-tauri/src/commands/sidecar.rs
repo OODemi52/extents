@@ -1,31 +1,53 @@
 use crate::app::AppState;
 use crate::core::sidecar::{
-    load_sidecar as load_sidecar_document, save_sidecar as save_sidecar_document, Sidecar,
+    load_sidecar as load_sidecar_document, save_sidecar as save_sidecar_document, EditRevision,
+    Sidecar,
 };
 use crate::renderer::RendererManager;
-use log::warn;
 use tauri::State;
 
-#[tauri::command]
-pub fn load_sidecar(path: String) -> Result<Sidecar, String> {
-    match load_sidecar_document(&path) {
-        Ok(sidecar) => Ok(sidecar),
-        Err(error) => Err(error.to_string()),
-    }
+// The import offer belongs to the desktop. It is never written to disk.
+#[derive(serde::Serialize)]
+pub struct DesktopEdit {
+    #[serde(flatten)]
+    document: Sidecar,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_exposure: Option<f32>,
 }
 
 #[tauri::command]
-pub fn save_sidecar(path: String, sidecar: Sidecar) -> Result<(), String> {
-    match save_sidecar_document(&path, &sidecar) {
-        Ok(()) => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
+pub async fn load_sidecar(path: String) -> Result<DesktopEdit, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let document = load_sidecar_document(&path).map_err(|e| e.to_string())?;
+        Ok(DesktopEdit {
+            previous_exposure: document.legacy_exposure(),
+            document,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn sync_sidecar(sidecar: Sidecar, state: State<AppState>) {
+pub async fn save_sidecar(path: String, sidecar: Sidecar) -> Result<EditRevision, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_sidecar_document(&path, &sidecar).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn sync_sidecar(path: String, sidecar: Sidecar, state: State<AppState>) -> Result<(), String> {
+    if !sidecar.belongs_to(&path) {
+        return Err("This edit belongs to another photo".into());
+    }
+    if let Err(error) = sidecar.validate("<active image>") {
+        return Err(error.to_string());
+    }
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.sync_sidecar(sidecar.recipe()),
-        Err(error) => warn!("{error}"),
+        Ok(mut manager) => manager.sync_sidecar(Some(&path), &sidecar),
+        Err(error) => return Err(error),
     }
+    Ok(())
 }

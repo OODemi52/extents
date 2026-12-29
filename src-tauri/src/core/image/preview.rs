@@ -16,12 +16,19 @@ pub async fn get_or_create_preview(
     cache_manager: &CacheManager,
     original_path: &str,
 ) -> Result<PreviewInfo, String> {
-    let cache_path = cache_manager.get_cache_path(original_path, CacheType::Preview)?;
+    let cache_path = match cache_manager.get_cache_path(original_path, CacheType::Preview) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     if cache_path.exists() {
         info!("[preview] cache hit {}", original_path);
-        let (width, height) = image_dimensions(&cache_path)
-            .map_err(|error| format!("Preview dimensions error: {error}"))?;
+        let (width, height) = match image_dimensions(&cache_path)
+            .map_err(|error| format!("Preview dimensions error: {error}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
         return Ok(PreviewInfo {
             path: cache_path,
@@ -41,9 +48,15 @@ pub async fn get_or_create_preview(
 
     pool.spawn(move || {
         let result: Result<(PathBuf, u32, u32), anyhow::Error> = (|| {
-            generate_preview(&owned_path, &cache_path_clone)?;
+            match generate_preview(&owned_path, &cache_path_clone) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
-            let (width, height) = image_dimensions(&cache_path_clone)?;
+            let (width, height) = match image_dimensions(&cache_path_clone) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
             Ok((cache_path_clone, width, height))
         })();
@@ -56,10 +69,13 @@ pub async fn get_or_create_preview(
         }
     });
 
-    match receiver
+    match match receiver
         .await
-        .map_err(|error| format!("Preview generation cancelled: {error}"))?
+        .map_err(|error| format!("Preview generation cancelled: {error}"))
     {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    } {
         Ok((path, width, height)) => Ok(PreviewInfo {
             path,
             width,

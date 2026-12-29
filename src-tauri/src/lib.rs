@@ -3,7 +3,7 @@ pub mod commands;
 pub mod core;
 pub mod renderer;
 
-use crate::app::{show_main_window, AppState};
+use crate::app::{follow_window_size, show_main_window, AppState};
 use crate::core::cache::manager::CacheManager;
 use crate::core::db::connection::DbConnection;
 use tauri::Manager;
@@ -49,8 +49,7 @@ pub fn run() {
                 }
             };
 
-            let db =
-                DbConnection::init_db_connection().expect("Failed to initialize Extents database");
+            let db = DbConnection::init_db_connection(&app.config().identifier)?;
 
             let state = AppState::new(db, window.clone());
 
@@ -58,16 +57,7 @@ pub fn run() {
 
             let app_state = app.state::<AppState>();
 
-            let renderer_manager = app_state.renderer_manager.clone();
-
-            window.on_window_event(move |event| {
-                if let tauri::WindowEvent::Resized(size) = event {
-                    match crate::renderer::RendererManager::lock(&renderer_manager) {
-                        Ok(mut manager) => manager.resize_surface(size.width, size.height),
-                        Err(error) => log::warn!("{error}"),
-                    }
-                }
-            });
+            follow_window_size(&window, app_state.renderer_manager.clone());
 
             match show_main_window(&window) {
                 Ok(()) => {}
@@ -100,12 +90,20 @@ pub fn run() {
             commands::renderer::swap_requested_texture,
             commands::renderer::update_viewport,
             commands::renderer::update_transform,
+            commands::renderer::set_frame_opening,
+            commands::renderer::set_clipping_preview,
+            commands::renderer::pick_white_balance,
             commands::renderer::resize_surface,
             commands::renderer::should_render_frame,
             commands::renderer::render_frame,
             commands::renderer::clear_renderer,
             commands::renderer::set_render_state,
+            commands::renderer::suspend_renderer_presentation,
+            commands::renderer::resume_renderer_presentation,
             commands::renderer::get_renderer_inspection,
+            commands::renderer::get_display_scope,
+            commands::renderer::get_gamut_scope,
+            commands::renderer::get_source_white_balance,
             // Inspection Commands
             commands::inspection::capture_inspection_checkpoint_artifact,
             commands::inspection::create_inspection_checkpoint_set,

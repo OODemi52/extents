@@ -1,0 +1,132 @@
+use super::*;
+use crate::core::image::ImageDimensions;
+use crate::renderer::context::GpuContext;
+use crate::renderer::input::{InputImage, OutputTransformSettings, SourceMetadata};
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn camera_highlights_preserve_measured_color_and_recover_neutral_detail() {
+    let gpu = GpuContext::new().expect("initialize GPU");
+    let width = 256usize;
+    let height = 104usize;
+    let cfa = [0, 1, 1, 2];
+    let wb = [1.0, 0.48, 0.72];
+    let limit: f32 = 1.28;
+    let primaries = [
+        [0.8, 0.002, 0.002],
+        [0.002, 0.8, 0.002],
+        [0.002, 0.002, 0.8],
+    ];
+    let light = |x: usize, y: usize| {
+        let ramp = 0.16 + 1.4 * x as f32 / (width - 1) as f32;
+        ramp * if y < 16 { 1.0 } else { 0.94 }
+    };
+    let mut mosaic = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let channel = cfa[(y % 2) * 2 + x % 2] as usize;
+            let signal = match y {
+                0..32 => light(x, y) / wb[channel],
+                32..48 => [1.6, 0.22, 0.15][channel], // saturated red light
+                48..64 => [0.14, 1.6, 0.21][channel], // saturated green light
+                64..80 => [0.09, 0.26, 1.6][channel], // saturated blue light
+                80..88 => [1.17, 1.15, 1.11][channel], // measured above nominal white
+                _ => primaries[(x * 3) / width][channel],
+            };
+            mosaic.push(signal.min(limit));
+        }
+    }
+    let camera = crate::renderer::white_balance::CameraColor::working_space_camera(wb);
+    let input = Input::new(
+        InputImage::new(
+            mosaic,
+            ImageDimensions::new(width as u32, height as u32).unwrap(),
+            false,
+        ),
+        DevelopmentSource::RawBayer2x2,
+        DevelopmentParameters::from_raw_bayer_2x2(
+            cfa,
+            [0.0; 4],
+            [1.0; 4],
+            [limit; 4],
+            camera.clone(),
+        ),
+        OutputTransformSettings::tone_map_to_sdr(0.0),
+        SourceMetadata::default(),
+    );
+    let draw = |version| {
+        let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
+        graph.set_input(&gpu.device, &gpu.queue, &input, version);
+        tonal_tests::read_working(&gpu, &graph).expect("read linear camera test output")
+    };
+    let current = draw(ProcessVersion::V1);
+    for y in [8, 24] {
+        for x in 4..width - 4 {
+            let expected = light(x, y).min(limit);
+            let pixel = current[y * width + x];
+            // One, two, and finally all CFA colors saturate as intensity rises.
+            // Only the portion with at least one valid channel contains texture.
+            for (channel, value) in pixel[..3].iter().enumerate() {
+                assert!(
+                    (value - expected).abs() < 0.013,
+                    "x={x}, y={y}, expected={expected}, rgb={pixel:?}"
+                );
+                let previous = current[y * width + x - 1][channel];
+                assert!((value - previous).abs() < 0.018, "discontinuity at {x},{y}");
+            }
+        }
+    }
+    // These uniform patches should keep their measured values, including
+    // saturated single-channel lights and signal above nominal white.
+    for (y, expected) in [
+        (40, [limit, 0.22, 0.15]),
+        (56, [0.14, limit, 0.21]),
+        (72, [0.09, 0.26, limit]),
+        (84, [1.17, 1.15, 1.11]),
+    ] {
+        let actual = current[y * width + 64];
+        for c in 0..3 {
+            assert!(
+                (actual[c] - expected[c] * wb[c]).abs() < 0.001,
+                "patch {y}: {actual:?}"
+            );
+        }
+    }
+
+    // Colored, unclipped sensor patches can map outside the Rec.2020 triangle
+    // under a white-balance edit. Check the camera matrix before viewing.
+    let recipe = EditRecipe {
+        temperature: -80.,
+        tint: 40.,
+        ..Default::default()
+    };
+    let transform = camera.transform(recipe.temperature, recipe.tint);
+    let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
+    graph.set_input(&gpu.device, &gpu.queue, &input, ProcessVersion::V1);
+    let mut saw_negative = false;
+    let version = ProcessVersion::V1;
+    graph.set_recipe(&gpu.device, &gpu.queue, &recipe, version);
+    let working = tonal_tests::read_working(&gpu, &graph).unwrap();
+    for (i, patch) in primaries.iter().enumerate() {
+        let at = 96 * width + (2 * i + 1) * width / 6;
+        let actual = working[at];
+        // The fixture's As Shot matrix is identity. Use the measured
+        // demosaiced signal so this assertion isolates the color matrix.
+        let sensor = current[at];
+        for (channel, row) in transform.matrix.iter().enumerate() {
+            let signed = (0..3)
+                .map(|c| sensor[c] / wb[c] * transform.gains[c] * row[c])
+                .sum::<f32>();
+            saw_negative |= signed < -0.001;
+            let expected = signed;
+            assert!(
+                (actual[channel] - expected).abs() < 0.0005,
+                "{version:?} {patch:?}: expected {expected}, got {actual:?}"
+            );
+        }
+    }
+    assert!(
+        saw_negative,
+        "the RAW fixture must include a signed matrix coordinate"
+    );
+}

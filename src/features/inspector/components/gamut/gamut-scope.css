@@ -1,0 +1,209 @@
+.gamut-scope {
+  min-width: 0;
+  color: #d5d5d8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.gamut-toggle,
+.scope-toolbar,
+.scope-tools,
+.scope-option,
+.scope-cube-tools,
+.scope-cube-readout,
+.scope-cube-readout span {
+  display: flex;
+  align-items: center;
+}
+.gamut-toggle {
+  width: 100%;
+  gap: 7px;
+  padding: 5px 0;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.gamut-toggle svg {
+  color: #a1a1aa;
+}
+.gamut-caret {
+  margin-left: auto;
+}
+.gamut-toggle[aria-expanded="true"] .gamut-caret {
+  transform: rotate(90deg);
+}
+.gamut-scope :focus-visible {
+  outline: 1px solid #b7becd;
+  outline-offset: 2px;
+}
+.next-adjustments > .gamut-scope {
+  flex: none;
+  margin: 0 14px 5px;
+  border-bottom: 1px solid var(--next-line);
+}
+.scopes-panel {
+  flex: none;
+}
+.scope-viewer {
+  padding: 5px 0 7px;
+}
+.scope-toolbar {
+  justify-content: space-between;
+  height: 25px;
+  margin-bottom: 3px;
+  gap: 3px;
+}
+.scope-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+  color: #dbdce0;
+  background: #292a2d;
+  border: 1px solid #414246;
+  border-radius: 4px;
+  padding: 1px 3px;
+  font: inherit;
+}
+.scope-tools {
+  min-width: 0;
+  gap: 4px;
+}
+.scope-tools select,
+.scope-option {
+  font-size: 10px;
+}
+.scope-option {
+  gap: 3px;
+  color: #b9bbc1;
+  white-space: nowrap;
+}
+.scope-option input {
+  accent-color: #c1c6cb;
+}
+.scope-plot {
+  position: relative;
+  width: 100%;
+  height: clamp(122px, 19vh, 168px);
+  background: #17181b;
+  border: 1px solid #37393e;
+  border-radius: 5px;
+  overflow: hidden;
+  isolation: isolate;
+}
+.scope-plot > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.scope-plot canvas[tabindex] {
+  cursor: grab;
+  touch-action: none;
+}
+.scope-plot canvas[tabindex]:active {
+  cursor: grabbing;
+}
+.scope-plot canvas:focus-visible {
+  outline-offset: -2px;
+}
+.scope-status,
+.scope-pending,
+.scope-cube-tools,
+.scope-cube-readout {
+  position: absolute;
+}
+.scope-status {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 3px 6px;
+  white-space: nowrap;
+  background: #202125ed;
+  border-radius: 4px;
+  color: #d6d7dc;
+  font-size: 10px;
+}
+.scope-status button {
+  text-decoration: underline;
+  cursor: pointer;
+}
+.scope-pending {
+  pointer-events: none;
+  top: 6px;
+  left: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #bdc4cc;
+  opacity: 0.8;
+}
+.scope-cube-tools {
+  top: 3px;
+  right: 3px;
+  gap: 1px;
+}
+.scope-cube-tools button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  background: #1c1d20e5;
+  color: #b4b6bc;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.scope-cube-tools button[aria-pressed="true"] {
+  color: #f0f1f4;
+  background: #35373c;
+}
+.scope-cube-readout {
+  pointer-events: none;
+  inset: auto 0 0;
+  justify-content: center;
+  gap: 10px;
+  font-size: 9px;
+  white-space: nowrap;
+  color: #c0c2c9;
+  background: #17181bd9;
+}
+.scope-cube-readout span {
+  gap: 4px;
+}
+.scope-cube-readout i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.gamut-negative {
+  background: #ed95c3;
+}
+.gamut-above {
+  background: #f5be79;
+}
+.editor-panel > .scopes-panel {
+  padding: 0 7px 5px;
+}
+
+.histogram-clipping {
+  position: absolute;
+  inset: 2px 2px auto;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.histogram-clipping button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 17px;
+  border-radius: 3px;
+  background: #17181bd9;
+  color: #666971;
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.histogram-clipping button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.scope-viewer[data-scope="histogram"] .scope-pending {
+  left: 23px;
+}

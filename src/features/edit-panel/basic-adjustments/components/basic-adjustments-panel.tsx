@@ -1,61 +1,81 @@
-import { Accordion, AccordionItem } from "@heroui/accordion";
+import { Accordion } from "@heroui/react";
 import { SunDimIcon, PaletteIcon } from "@phosphor-icons/react";
 
+import { WhiteBalanceControls } from "./white-balance-controls";
+
+import { LegacyExposure } from "@/features/sidecar/legacy-exposure";
 import { CenteredSlider } from "@/components/ui/sliders/center-slider";
-import { useExposureAdjustment } from "@/features/edit-panel/basic-adjustments/hooks/use-exposure-adjustment";
+import {
+  COLOR_CONTROLS,
+  TONAL_CONTROLS,
+} from "@/features/edit-panel/basic-adjustments/controls";
+import { useBasicAdjustments } from "@/features/edit-panel/basic-adjustments/hooks/use-basic-adjustments";
+import { EditPanelSection } from "@/features/edit-panel/components/edit-panel-section";
 import { EDIT_PANEL_ACCORDION_PROPS } from "@/features/edit-panel/utils/accordion";
 
-export const BasicAdjustmentsPanel = () => {
-  const { exposureEv, setExposure } = useExposureAdjustment();
+const sections = [
+  {
+    id: "basic-adjustments",
+    title: "Basic Adjustments",
+    icon: <SunDimIcon />,
+    controls: TONAL_CONTROLS,
+    trackColor: "bg-linear-to-r from-zinc-700 to-zinc-500",
+  },
+  {
+    id: "color",
+    title: "Color",
+    icon: <PaletteIcon />,
+    controls: COLOR_CONTROLS,
+  },
+];
+
+type BasicAdjustmentsPanelProps = {
+  active?: boolean;
+};
+
+export const BasicAdjustmentsPanel = ({
+  active = true,
+}: BasicAdjustmentsPanelProps) => {
+  const { ready, session, recipe, setAdjustment } = useBasicAdjustments(active);
 
   return (
-    <Accordion
-      {...EDIT_PANEL_ACCORDION_PROPS}
-      defaultExpandedKeys={["basic-adjustments", "color-grading"]}
+    <div
+      key={session}
+      aria-busy={active && !ready}
+      className="adjustments"
+      inert={!ready}
     >
-      <AccordionItem
-        key="basic-adjustments"
-        aria-label="Basic Adjustments"
-        className="w-full rounded-xl bg-zinc-800"
-        startContent={<SunDimIcon />}
-        title="Basic Adjustments"
+      {ready && (
+        <LegacyExposure apply={(ev) => setAdjustment("exposure_ev", ev)} />
+      )}
+      <Accordion
+        {...EDIT_PANEL_ACCORDION_PROPS}
+        defaultExpandedKeys={["basic-adjustments", "color"]}
       >
-        <CenteredSlider
-          defaultValue={exposureEv}
-          label="Exposure"
-          range={5}
-          onValueChange={(exposureEv) => {
-            setExposure(exposureEv);
-          }}
-        />
-        <CenteredSlider label="Contrast" range={2} />
-        <CenteredSlider label="Highlights" range={2} />
-        <CenteredSlider label="Shadows" range={2} />
-        <CenteredSlider label="Whites" range={1} />
-        <CenteredSlider label="Blacks" range={1} />
-      </AccordionItem>
-
-      <AccordionItem
-        key="color-grading"
-        isDisabled
-        aria-label="Color Grading"
-        className="w-full rounded-xl bg-zinc-800"
-        startContent={<PaletteIcon />}
-        title="Color Grading"
-      >
-        <CenteredSlider
-          label="White Balance"
-          range={2}
-          trackColor="bg-linear-to-r from-blue-500 to-yellow-500"
-        />
-        <CenteredSlider
-          label="Tint"
-          range={2}
-          trackColor="bg-linear-to-r from-green-500 to-pink-500"
-        />
-        <CenteredSlider label="Vibrance" range={2} />
-        <CenteredSlider label="Saturation" range={2} />
-      </AccordionItem>
-    </Accordion>
+        {sections.map((section) => (
+          <EditPanelSection
+            key={section.id}
+            icon={section.icon}
+            id={section.id}
+            title={section.title}
+          >
+            {section.id === "color" && <WhiteBalanceControls active={active} />}
+            {section.controls.map(
+              ({ field, label, range, step, trackColor }) => (
+                <CenteredSlider
+                  key={field}
+                  defaultValue={recipe[field]}
+                  label={label}
+                  range={range}
+                  step={step}
+                  trackColor={trackColor ?? section.trackColor}
+                  onValueChange={(value) => setAdjustment(field, value)}
+                />
+              ),
+            )}
+          </EditPanelSection>
+        ))}
+      </Accordion>
+    </div>
   );
 };

@@ -43,9 +43,23 @@ pub fn create_checkpoint_set(
     renderer_manager: &RendererManagerHandle,
     db: &DbConnection,
 ) -> Result<InspectionCheckpoint, String> {
+    let recipe = match edit_recipe_from_value(request.edit_recipe) {
+        Ok(recipe) => recipe,
+        Err(error) => return Err(error),
+    };
+    let edit_recipe = match serde_json::to_value(&recipe) {
+        Ok(value) => value,
+        Err(error) => return Err(error.to_string()),
+    };
     let snapshot = {
-        let manager = RendererManager::lock(renderer_manager)?;
+        let manager = match RendererManager::lock(renderer_manager) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
+        if !manager.matches_active_edit(&request.source_path, &recipe) {
+            return Err("Wait for the selected photo and its edits to finish loading.".to_string());
+        }
         match manager.inspection_snapshot() {
             Some(snapshot) if snapshot.has_image => snapshot,
             Some(_) => return Err("Renderer has no active image to checkpoint".to_string()),
@@ -63,16 +77,20 @@ pub fn create_checkpoint_set(
         source_path: request.source_path,
         active_layout: request.active_layout,
         viewport: request.viewport,
-        edit_recipe: request.edit_recipe,
+        edit_recipe,
         renderer_snapshot: snapshot_json,
         app_version: app_version.to_string(),
         notes: request.notes.unwrap_or_default(),
     };
 
-    let connection = db
+    let connection = match db
         .connection
         .lock()
-        .map_err(|error| format!("Database lock poisoned: {error}"))?;
+        .map_err(|error| format!("Database lock poisoned: {error}"))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     insert_checkpoint(&connection, &checkpoint).map_err(|error| error.to_string())
 }
@@ -84,12 +102,39 @@ pub fn capture_checkpoint_artifact(
     renderer_manager: RendererManagerHandle,
     db: DbConnection,
 ) -> Result<InspectionCheckpointArtifact, String> {
-    let job = InspectionCheckpointArtifactCaptureJob::new(request, artifact_dir)?;
+    let job = match InspectionCheckpointArtifactCaptureJob::new(request, artifact_dir) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
+    // Look up the trusted owner before taking the renderer lock. Never hold
+    // the database lock during GPU capture or restore a stale caller recipe.
+    let checkpoint = {
+        let connection = db.connection.lock().map_err(|e| e.to_string())?;
+        get_checkpoint(&connection, job.checkpoint_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Checkpoint set no longer exists".to_string())?
+    };
+    if edit_recipe_from_value(checkpoint.edit_recipe)? != job.restore_recipe {
+        return Err("The edit changed after the checkpoint was created.".into());
+    }
     let (capture_width, capture_height) = {
-        let mut manager = RendererManager::lock(&renderer_manager)?;
+        let mut manager = match RendererManager::lock(&renderer_manager) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        manager.capture_display_output_png_variant(&job.recipe, &job.path, &job.restore_recipe)?
+        if !manager.matches_active_edit(&checkpoint.source_path, &job.restore_recipe) {
+            return Err("The photo or edit changed during capture.".into());
+        }
+        match manager.capture_display_output_png_variant(
+            &job.recipe,
+            &job.path,
+            &job.restore_recipe,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
     let insert_result =
@@ -113,10 +158,14 @@ pub fn list_recent_checkpoints(
     db: &DbConnection,
     limit: Option<u32>,
 ) -> Result<Vec<InspectionCheckpoint>, String> {
-    let connection = db
+    let connection = match db
         .connection
         .lock()
-        .map_err(|error| format!("Database lock poisoned: {error}"))?;
+        .map_err(|error| format!("Database lock poisoned: {error}"))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     list_recent_checkpoint_rows(&connection, limit.unwrap_or(20)).map_err(|error| error.to_string())
 }
@@ -127,10 +176,14 @@ pub fn list_checkpoints_for_source_path(
     source_path: &str,
     limit: Option<u32>,
 ) -> Result<Vec<InspectionCheckpoint>, String> {
-    let connection = db
+    let connection = match db
         .connection
         .lock()
-        .map_err(|error| format!("Database lock poisoned: {error}"))?;
+        .map_err(|error| format!("Database lock poisoned: {error}"))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     list_checkpoint_rows_for_source_path(&connection, source_path, limit.unwrap_or(100))
         .map_err(|error| error.to_string())
@@ -139,12 +192,19 @@ pub fn list_checkpoints_for_source_path(
 /// Deletes one checkpoint set and its artifact files.
 pub fn delete_checkpoint(db: &DbConnection, id: i64) -> Result<(), String> {
     let artifact_paths = {
-        let connection = db
+        let connection = match db
             .connection
             .lock()
-            .map_err(|error| format!("Database lock poisoned: {error}"))?;
+            .map_err(|error| format!("Database lock poisoned: {error}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        delete_checkpoint_row(&connection, id).map_err(|error| error.to_string())?
+        match delete_checkpoint_row(&connection, id).map_err(|error| error.to_string()) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
     remove_checkpoint_artifacts(artifact_paths)
@@ -156,13 +216,21 @@ pub fn delete_checkpoints_for_source_path(
     source_path: &str,
 ) -> Result<(), String> {
     let artifact_paths = {
-        let connection = db
+        let connection = match db
             .connection
             .lock()
-            .map_err(|error| format!("Database lock poisoned: {error}"))?;
+            .map_err(|error| format!("Database lock poisoned: {error}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        delete_checkpoint_rows_for_source_path(&connection, source_path)
-            .map_err(|error| error.to_string())?
+        match delete_checkpoint_rows_for_source_path(&connection, source_path)
+            .map_err(|error| error.to_string())
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
     remove_checkpoint_artifacts(artifact_paths)
@@ -171,12 +239,19 @@ pub fn delete_checkpoints_for_source_path(
 /// Deletes all checkpoint sets and their artifact files.
 pub fn delete_all_checkpoints(db: &DbConnection) -> Result<(), String> {
     let artifact_paths = {
-        let connection = db
+        let connection = match db
             .connection
             .lock()
-            .map_err(|error| format!("Database lock poisoned: {error}"))?;
+            .map_err(|error| format!("Database lock poisoned: {error}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        delete_all_checkpoint_rows(&connection).map_err(|error| error.to_string())?
+        match delete_all_checkpoint_rows(&connection).map_err(|error| error.to_string()) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
     remove_checkpoint_artifacts(artifact_paths)
@@ -188,12 +263,15 @@ pub fn checkpoint_artifact_dir(app_data_dir: PathBuf) -> Result<PathBuf, String>
         .join("inspection-checkpoints")
         .join("artifacts");
 
-    fs::create_dir_all(&artifact_dir).map_err(|error| {
+    match fs::create_dir_all(&artifact_dir).map_err(|error| {
         format!(
             "Failed to create checkpoint artifact directory {}: {error}",
             artifact_dir.display()
         )
-    })?;
+    }) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(artifact_dir)
 }
@@ -215,8 +293,14 @@ impl InspectionCheckpointArtifactCaptureJob {
             return Err("Checkpoint artifact capture requires a valid checkpoint id".to_string());
         }
 
-        let recipe = edit_recipe_from_value(&request.edit_recipe)?;
-        let restore_recipe = edit_recipe_from_value(&request.restore_edit_recipe)?;
+        let recipe = match edit_recipe_from_value(request.edit_recipe) {
+            Ok(recipe) => recipe,
+            Err(error) => return Err(error),
+        };
+        let restore_recipe = match edit_recipe_from_value(request.restore_edit_recipe) {
+            Ok(recipe) => recipe,
+            Err(error) => return Err(error),
+        };
         let capture_id = match u128::try_from(request.checkpoint_id) {
             Ok(capture_id) => capture_id,
             Err(_) => return Err("Checkpoint id could not be used for artifact naming".to_string()),
@@ -244,12 +328,19 @@ fn insert_captured_checkpoint_artifact(
     capture_width: u32,
     capture_height: u32,
 ) -> Result<InspectionCheckpointArtifact, String> {
-    let connection = db
+    let connection = match db
         .connection
         .lock()
-        .map_err(|error| format!("Database lock poisoned: {error}"))?;
+        .map_err(|error| format!("Database lock poisoned: {error}"))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    match get_checkpoint(&connection, job.checkpoint_id).map_err(|error| error.to_string())? {
+    match match get_checkpoint(&connection, job.checkpoint_id).map_err(|error| error.to_string()) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    } {
         Some(_) => {}
         None => return Err("Checkpoint set no longer exists".to_string()),
     }
@@ -269,8 +360,15 @@ fn insert_captured_checkpoint_artifact(
     .map_err(|error| error.to_string())
 }
 
-fn edit_recipe_from_value(value: &Value) -> Result<EditRecipe, String> {
-    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+fn edit_recipe_from_value(value: Value) -> Result<EditRecipe, String> {
+    let recipe: EditRecipe = match serde_json::from_value(value) {
+        Ok(recipe) => recipe,
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Err(error) = recipe.validate() {
+        return Err(error.to_string());
+    }
+    Ok(recipe)
 }
 
 fn checkpoint_artifact_path(
@@ -331,5 +429,45 @@ fn remove_checkpoint_artifact_file(path: &Path) -> Result<(), String> {
             "failed to remove checkpoint artifact {}: {error}",
             path.display()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checkpoint_variants_keep_their_colors_and_restore_the_original_recipe() {
+        let request = InspectionCheckpointArtifactCaptureInput {
+            checkpoint_id: 1,
+            variant_index: 0,
+            label: "brighter".to_owned(),
+            edit_recipe: json!({"exposure_ev": 1, "temperature": -38, "tint": 7, "saturation": -20, "vibrance": 44}),
+            restore_edit_recipe: json!({"exposure_ev": 0, "temperature": 22, "tint": -8, "saturation": 15, "vibrance": -5}),
+        };
+        let job = InspectionCheckpointArtifactCaptureJob::new(request, PathBuf::new()).unwrap();
+        assert_eq!(
+            job.recipe,
+            EditRecipe {
+                exposure_ev: 1.0,
+                temperature: -38.0,
+                tint: 7.0,
+                saturation: -20.0,
+                vibrance: 44.0,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            job.restore_recipe,
+            EditRecipe {
+                temperature: 22.0,
+                tint: -8.0,
+                saturation: 15.0,
+                vibrance: -5.0,
+                ..Default::default()
+            }
+        );
+        assert!(edit_recipe_from_value(json!({"tint": -101})).is_err());
     }
 }

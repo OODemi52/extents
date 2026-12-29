@@ -1,9 +1,13 @@
 pub mod decode;
 pub mod dimensions;
+mod embedded_preview;
 pub mod exif;
 pub mod histogram;
 pub mod orientation;
 pub mod preview;
+mod preview_gamut;
+#[cfg(test)]
+mod preview_tests;
 pub mod source;
 pub mod thumbnail;
 
