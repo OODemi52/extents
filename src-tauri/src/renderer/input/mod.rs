@@ -100,6 +100,16 @@ impl InputImage {
         self.dimensions
     }
 
+    /// Validate before allocating or mutating any texture on the active device.
+    pub(super) fn check_texture_limit(&self, limit: u32) -> Result<(), String> {
+        let width = self.dimensions.width();
+        let height = self.dimensions.height();
+        if width > limit || height > limit {
+            return Err(format!("Source dimensions {width}×{height} exceed the GPU texture limit of {limit} pixels."));
+        }
+        Ok(())
+    }
+
     /// Returns whether any texel in this renderer input contains transparency.
     pub(super) fn has_transparency(&self) -> bool {
         self.has_transparency
@@ -114,6 +124,10 @@ pub(in crate::renderer) enum DevelopmentSource {
 }
 
 impl DevelopmentSource {
+    pub(super) fn profile_fallback(self) -> bool {
+        matches!(self, Self::Raster(RasterEncoding::ProfileFallback))
+    }
+
     pub(super) fn source_kind(self) -> &'static str {
         match self {
             Self::Raster(_) => "Raster",
@@ -265,5 +279,23 @@ pub(super) fn build_input_from_path(path: &str) -> Result<Input> {
     match source {
         ImageSource::Raster(raster) => raster::build_input(raster),
         ImageSource::Raw(raw) => raw::build_input(raw),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_texture_limit_checks_both_oriented_edges_before_upload() {
+        for (width, height, allowed) in [(8192, 5464, true), (9000, 100, false), (100, 9000, false)]
+        {
+            let image = InputImage::new(
+                Vec::new(),
+                ImageDimensions::new(width, height).unwrap(),
+                false,
+            );
+            assert_eq!(image.check_texture_limit(8192).is_ok(), allowed);
+        }
     }
 }

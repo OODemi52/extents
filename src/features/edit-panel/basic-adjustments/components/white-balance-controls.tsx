@@ -7,6 +7,7 @@ import { WHITE_BALANCE_NAMES } from "../white-balance";
 
 import { WhiteBalanceSlider } from "./white-balance-slider";
 
+import { sourceIsReady } from "@/features/interaction-viewport/store/renderer-source";
 import { useWhiteBalancePickerStore } from "@/features/interaction-viewport/store/white-balance-picker-store";
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { useImageStore } from "@/store/image-store";
@@ -36,6 +37,7 @@ export function WhiteBalanceControls({ active }: { active: boolean }) {
     if (
       !path ||
       !source ||
+      !sourceIsReady(path) ||
       path !== store.imagePath ||
       !store.sidecar ||
       files.selectedIndex === null ||

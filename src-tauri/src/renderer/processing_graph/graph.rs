@@ -195,6 +195,10 @@ impl ImageProcessingGraph {
             .resize_empty(device, width, height);
         self.output_texture.resize_empty(device, width, height);
         self.rebind_stages(device, queue, development_source);
+        if !self.recipe.needs_tonal_guidance() {
+            self.guidance
+                .bind_source(device, self.development_output_texture.view());
+        }
         self.run_full_graph(device, queue);
     }
 

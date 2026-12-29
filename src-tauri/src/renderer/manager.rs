@@ -4,10 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use log::{info, warn};
 use tauri::WebviewWindow;
 
-use super::image_load::{
-    set_requested_input_from_path, spawn_full_image_load, swap_requested_input,
-};
-use super::input::Input;
+use super::image_load::{decode_input, FullImageInfo};
 use super::inspection::{DisplayScope, DisplayScopeKind, GamutScope};
 use super::processing_graph::PendingScope;
 use super::renderer::Renderer;
@@ -81,98 +78,70 @@ impl RendererManager {
         }
     }
 
-    /// Starts a new image request and optionally applies the first proxy image.
+    /// Reserve a generation synchronously. Both proxy and full decoding are async.
     pub fn load_image(
-        handle: RendererManagerHandle,
-        path: String,
+        &mut self,
+        path: &str,
         sidecar: Option<&Sidecar>,
-        preview_path: Option<String>,
         viewport_x: f32,
         viewport_y: f32,
         viewport_width: f32,
         viewport_height: f32,
-        defer_full_image_load: bool,
     ) -> Result<u64, String> {
-        let preview_label = preview_path.as_deref().unwrap_or("<none>");
-
-        let request_id = {
-            let mut manager = match Self::lock(&handle) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
-            let Some(renderer) = manager.renderer.as_mut() else {
-                return Err("Renderer not initialized".to_string());
-            };
-
-            renderer.update_proxy_viewport(viewport_x, viewport_y, viewport_width, viewport_height);
-
-            let request_id = renderer.begin_image_request(&path, sidecar);
-            info!(
-                "[RendererManager] Image request {} defer_full={} preview={}",
-                request_id, defer_full_image_load, preview_label
-            );
-
-            request_id
+        let Some(renderer) = self.renderer.as_mut() else {
+            return Err("Renderer not initialized".to_string());
         };
-
-        if let Some(preview_path) = preview_path {
-            if let Err(error) = set_requested_input_from_path(&preview_path, request_id, &handle) {
-                warn!(
-                    "[RendererManager] Failed to load preview texture from {preview_path}: {error}"
-                );
-            }
-        }
-
-        if !defer_full_image_load {
-            spawn_full_image_load(path, request_id, handle);
-        } else {
-            info!(
-                "[RendererManager] Deferring full decode for request {}",
-                request_id
-            );
-        }
-
-        Ok(request_id)
+        renderer.update_proxy_viewport(viewport_x, viewport_y, viewport_width, viewport_height);
+        Ok(renderer.begin_image_request(path, sidecar))
     }
 
-    /// Starts a deferred full-image load if the request is still current.
-    pub fn start_full_image_load(
+    fn pending_renderer(&mut self, path: &str, request_id: u64) -> Result<&mut Renderer, String> {
+        self.renderer
+            .as_mut()
+            .filter(|renderer| renderer.is_request_active(path, request_id))
+            .ok_or_else(|| "Photo selection changed".to_owned())
+    }
+
+    /// Resolve the command only after the selected source has replaced its proxy.
+    pub async fn start_full_image_load(
         handle: RendererManagerHandle,
         path: String,
         request_id: u64,
-    ) -> Result<(), String> {
-        let should_start = {
-            let manager = match Self::lock(&handle) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
-            let Some(renderer) = manager.renderer.as_ref() else {
-                return Err("Renderer not initialized".to_string());
-            };
-
-            renderer.is_request_active(request_id)
-        };
-
-        if !should_start {
-            info!(
-                "[RendererManager] start_full_image_load skipped (inactive request {})",
-                request_id
-            );
-            return Ok(());
+    ) -> Result<FullImageInfo, String> {
+        // A started blocking decode cannot be aborted. Bound the working set and
+        // skip superseded requests before starting the next expensive decode.
+        static FULL_DECODE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let _permit = FULL_DECODE
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
+        Self::lock(&handle)?.pending_renderer(&path, request_id)?;
+        let decoded = decode_input(path.clone(), true).await;
+        let mut manager = Self::lock(&handle)?;
+        let renderer = manager.pending_renderer(&path, request_id)?;
+        let result = decoded.and_then(|decoded| {
+            let profile_fallback = decoded.input.development_source().profile_fallback();
+            renderer.set_input(decoded, Some(&path))?;
+            Ok(FullImageInfo { profile_fallback })
+        });
+        if result.is_err() {
+            renderer.clear();
         }
-
-        spawn_full_image_load(path, request_id, handle);
-
-        Ok(())
+        result
     }
 
-    /// Builds and swaps a requested proxy input.
     pub async fn swap_requested_texture(
         handle: RendererManagerHandle,
+        source_path: String,
         path: String,
         request_id: u64,
     ) -> Result<(), String> {
-        swap_requested_input(path, request_id, handle).await
+        Self::lock(&handle)?.pending_renderer(&source_path, request_id)?;
+        let decoded = decode_input(path, false).await?;
+        let mut manager = Self::lock(&handle)?;
+        manager
+            .pending_renderer(&source_path, request_id)?
+            .set_input(decoded, None)
     }
 
     /// Updates the logical interaction viewport and recalculates image placement.
@@ -239,6 +208,8 @@ impl RendererManager {
     /// Restores presentation after atomically applying the active viewport state.
     pub fn resume_renderer_presentation(
         &mut self,
+        path: &str,
+        request_id: u64,
         x: f32,
         y: f32,
         width: f32,
@@ -248,6 +219,9 @@ impl RendererManager {
         offset_y: f32,
     ) {
         if let Some(renderer) = self.renderer.as_mut() {
+            if !renderer.owns_request(path, request_id) {
+                return;
+            }
             renderer.update_proxy_viewport(x, y, width, height);
             renderer.update_vertices();
             renderer.update_transform(scale, offset_x, offset_y);
@@ -260,22 +234,6 @@ impl RendererManager {
     pub fn sync_sidecar(&mut self, path: Option<&str>, sidecar: &Sidecar) {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.sync_source_recipe(path, sidecar);
-        }
-    }
-
-    pub(super) fn set_input_for_active_request(
-        &mut self,
-        request_id: u64,
-        input: Input,
-        input_build_ms: Option<f64>,
-        full_path: Option<&str>,
-        saved: Option<&Sidecar>,
-    ) {
-        if let Some(renderer) = self.renderer.as_mut() {
-            if renderer.is_request_active(request_id) {
-                renderer.set_input(input, input_build_ms, full_path, saved);
-                renderer.render();
-            }
         }
     }
 
@@ -329,7 +287,7 @@ impl RendererManager {
             let Some(renderer) = manager.renderer.as_mut() else {
                 return Ok(None);
             };
-            if !renderer.is_scope_source_selected(path) {
+            if !renderer.is_source_selected(path) {
                 return Ok(None);
             }
             if let Some(prepare) = renderer.cold_scope(kind) {
@@ -362,24 +320,6 @@ impl RendererManager {
         self.renderer
             .as_ref()
             .map(|renderer| renderer.inspect_white_balance(recipe))
-    }
-
-    pub(super) fn complete_image_request(&mut self, request_id: u64) {
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.complete_image_request(request_id);
-        }
-    }
-
-    pub(super) fn attach_load_handle(
-        &mut self,
-        request_id: u64,
-        handle: tauri::async_runtime::JoinHandle<()>,
-    ) {
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.attach_load_handle(request_id, handle);
-        } else {
-            handle.abort();
-        }
     }
 
     /// Returns the current renderer inspection snapshot.

@@ -1,14 +1,17 @@
 import type { EditRecipe } from "@/types/sidecar";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 
+import { useRendererSource } from "@/features/interaction-viewport/store/renderer-source";
 import { api } from "@/services/api";
 import { DEFAULT_EDIT_RECIPE } from "@/types/sidecar";
 
 export function useSourceWhiteBalance(path: string | null, recipe: EditRecipe) {
-  const client = useQueryClient();
+  // A pending preview cannot supply an illuminant. A new decode of the same
+  // path gets a new query so it cannot inherit an older null response.
+  const requestId = useRendererSource((source) =>
+    source?.phase === "ready" && source.path === path ? source.requestId : null,
+  );
   // Custom values already live in the recipe. Only their reset point needs the source.
   const selected = recipe.white_balance;
   const temperature = selected ? 0 : recipe.temperature;
@@ -21,11 +24,12 @@ export function useSourceWhiteBalance(path: string | null, recipe: EditRecipe) {
     queryKey: [
       "source-white-balance",
       path,
+      requestId,
       mode ?? "relative",
       temperature,
       tint,
     ],
-    enabled: Boolean(path),
+    enabled: requestId !== null,
     staleTime: Infinity,
     queryFn: () =>
       path
@@ -40,31 +44,6 @@ export function useSourceWhiteBalance(path: string | null, recipe: EditRecipe) {
           })
         : null,
   });
-
-  useEffect(() => {
-    if (!path) return;
-    let current = true;
-    const refresh = () => {
-      if (current)
-        void client.invalidateQueries({
-          queryKey: ["source-white-balance", path],
-        });
-    };
-    const subscription = listen<string>(
-      "renderer-source-ready",
-      ({ payload }) => {
-        if (payload === path) refresh();
-      },
-    );
-
-    // The full RAW may have arrived between the first query and listener registration.
-    void subscription.then(refresh);
-
-    return () => {
-      current = false;
-      void subscription.then((unlisten) => unlisten());
-    };
-  }, [client, path]);
 
   return query.data;
 }

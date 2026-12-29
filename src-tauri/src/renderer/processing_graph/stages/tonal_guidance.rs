@@ -67,6 +67,22 @@ impl TonalGuidance {
         }
     }
 
+    /// Release any previous full-size development texture even when the new
+    /// recipe needs no guide. The smaller guide textures can stay cached.
+    pub(in crate::renderer::processing_graph) fn bind_source(
+        &mut self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+    ) {
+        self.pack.rebind(
+            device,
+            source,
+            self.moments.view(),
+            self.parameters.as_entire_binding(),
+            None,
+        );
+    }
+
     /// Analysis size depends on the source, never on a requested preview size.
     pub(in crate::renderer::processing_graph) fn prepare(
         &mut self,
@@ -88,13 +104,7 @@ impl TonalGuidance {
         self.moments.resize_empty(device, w, h);
         self.temporary.resize_empty(device, w, h);
         self.output.resize_empty(device, w, h);
-        self.pack.rebind(
-            device,
-            source,
-            self.moments.view(),
-            self.parameters.as_entire_binding(),
-            None,
-        );
+        self.bind_source(device, source);
         self.horizontal.rebind(
             device,
             self.moments.view(),

@@ -4,6 +4,8 @@ import { XIcon } from "@phosphor-icons/react";
 import { ActionButton } from "./action-button";
 
 import { useFilteredImages } from "@/features/filter/hooks/use-filtered-files";
+import { useRendererSource } from "@/features/interaction-viewport/store/renderer-source";
+import { useLayoutStore } from "@/store/layout-store";
 import { useImageStore } from "@/store/image-store";
 
 export const SelectionStatus = memo(function SelectionStatus() {
@@ -13,6 +15,19 @@ export const SelectionStatus = memo(function SelectionStatus() {
     state.selectedIndex === null
       ? null
       : state.files[state.selectedIndex]?.fileName,
+  );
+  const selectedPath = useImageStore((state) =>
+    state.selectedIndex === null
+      ? null
+      : state.files[state.selectedIndex]?.path,
+  );
+  const detail = useLayoutStore((state) => state.activeLayout === "detail");
+  const fallback = useRendererSource(
+    (source) =>
+      detail &&
+      source?.phase === "ready" &&
+      source.path === selectedPath &&
+      source.profileFallback,
   );
   const deselectAll = useImageStore((state) => state.deselectAll);
   const visibleCount = useFilteredImages().length;
@@ -27,9 +42,22 @@ export const SelectionStatus = memo(function SelectionStatus() {
       className="next-selection-status"
       data-has-selection={selectedCount > 0 || undefined}
     >
-      <span className="next-photo-count" title={countLabel}>
-        {countLabel}
-      </span>
+      {fallback ? (
+        <span
+          className="next-profile-warning text-amber-200"
+          role="status"
+          title="The embedded color profile could not be read. Colors are shown as sRGB."
+        >
+          <span className="sr-only">
+            The embedded color profile could not be read.
+          </span>
+          sRGB fallback
+        </span>
+      ) : (
+        <span className="next-photo-count" title={countLabel}>
+          {countLabel}
+        </span>
+      )}
       {selectedCount ? <span className="next-status-divider" /> : null}
       {selectedCount ? (
         <span className="next-selected-name" title={selectedName ?? undefined}>

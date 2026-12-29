@@ -165,14 +165,10 @@ impl OffscreenImage {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         };
-        let limit = gpu.device.limits().max_texture_dimension_2d;
-        ensure!(
-            image.width <= limit && image.height <= limit,
-            "source dimensions {}x{} exceed GPU texture limit {}",
-            image.width,
-            image.height,
-            limit
-        );
+        input
+            .image()
+            .check_texture_limit(gpu.device.limits().max_texture_dimension_2d)
+            .map_err(anyhow::Error::msg)?;
         let mut graph = ImageProcessingGraph::new(&gpu.device, &gpu.queue);
         match gpu.device.poll(wgpu::PollType::Wait) {
             Ok(value) => value,

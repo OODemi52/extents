@@ -5,17 +5,19 @@ import type {
 
 import { useEffect, useRef, useCallback, useState } from "react";
 
+import {
+  developSource,
+  selectRendererSource,
+  showProxy,
+  useRendererSource,
+} from "../store/renderer-source";
+
 import { api, type PreviewInfo } from "@/services/api";
-import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { FIT_IMAGE_TRANSFORM } from "@/types/image-transform";
 
 const FULL_DECODE_DEBOUNCE_MS = 150;
 const MIN_VIEWPORT_CSS_SIZE = 32;
 const VIEWPORT_TRANSFORM_COMMIT_DELAY_MS = 120;
-
-// There is one WGPU renderer, but multiple mounted React viewports can point at it.
-// Track the renderer's current source image so view switches can reuse it.
-let currentRendererImagePath: string | null = null;
 
 type RendererViewport = {
   x: number;
@@ -125,14 +127,18 @@ export function useViewportSync(
     mode: ImageTransformMode,
   ) => void,
 ) {
-  const lastLoadPathRef = useRef<string | null>(null);
-  const lastSwapPathRef = useRef<string | null>(null);
-  const activeImagePathRef = useRef<string | null>(null);
-  const [requestId, setRequestId] = useState<number | null>(null);
-  const pendingFullRequestRef = useRef<{
-    path: string;
-    requestId: number;
-  } | null>(null);
+  const source = useRendererSource((state) =>
+    isActive && state?.path === imagePath ? state : null,
+  );
+  const sourcePath = source?.path;
+  const requestId = source?.requestId;
+  const pending = source?.phase === "pending";
+  const deferred = source?.deferred;
+  const showingImage = Boolean(
+    source?.showingProxy || source?.phase === "ready",
+  );
+  const imagePathRef = useRef(imagePath);
+
   const viewportSyncInFlightRef = useRef(false);
   const pendingViewportRequestRef = useRef<RendererViewportRequest | null>(
     null,
@@ -144,7 +150,6 @@ export function useViewportSync(
   );
   const transformFrameRef = useRef<number | null>(null);
   const pendingTransformRef = useRef<ImageTransform | null>(null);
-  const fullDecodeTimeoutRef = useRef<number | null>(null);
   const lastTransformRef = useRef<ImageTransform>({
     scale: 1,
     offsetX: 0,
@@ -162,7 +167,7 @@ export function useViewportSync(
     width: number;
     height: number;
   } | null>(preview ? { width: preview.width, height: preview.height } : null);
-  const hasPreviewRef = useRef(Boolean(preview));
+  const showingImageRef = useRef(showingImage);
   const [isViewportReady, setIsViewportReady] = useState(false);
 
   isActiveRef.current = isActive;
@@ -171,7 +176,8 @@ export function useViewportSync(
   previewDimensionsRef.current = preview
     ? { width: preview.width, height: preview.height }
     : null;
-  hasPreviewRef.current = Boolean(preview);
+  imagePathRef.current = imagePath;
+  showingImageRef.current = showingImage;
 
   const flushRendererTransform = useCallback(() => {
     transformFrameRef.current = null;
@@ -180,16 +186,14 @@ export function useViewportSync(
 
     pendingTransformRef.current = null;
 
-    if (!transform || !isActiveRef.current || !hasPreviewRef.current) return;
+    if (!transform || !isActiveRef.current || !showingImageRef.current) return;
     if (transformsMatch(lastTransformRef.current, transform)) return;
 
     lastTransformRef.current = transform;
 
     api.renderer
       .updateTransform(transform)
-      .catch((error) =>
-        console.error("[useViewportSync] update_transform failed:", error),
-      );
+      .catch((error) => window.reportError(error));
   }, []);
 
   const updateRendererTransform = useCallback(
@@ -197,7 +201,7 @@ export function useViewportSync(
       currentTransformRef.current = transform;
       pendingTransformRef.current = transform;
 
-      if (!isActiveRef.current || !hasPreviewRef.current) return;
+      if (!isActiveRef.current || !showingImageRef.current) return;
       if (transformFrameRef.current !== null) return;
 
       transformFrameRef.current = window.requestAnimationFrame(
@@ -224,23 +228,28 @@ export function useViewportSync(
 
       viewportSyncInFlightRef.current = true;
 
-      const operation = request.transform
-        ? api.renderer.resumePresentation({
-            ...request.viewport,
-            scale: request.transform.scale,
-            offsetX: request.transform.offsetX,
-            offsetY: request.transform.offsetY,
-          })
-        : api.renderer.syncViewport(request.viewport);
+      const current = useRendererSource.getState();
+      const operation =
+        request.transform &&
+        current &&
+        current.path === imagePathRef.current &&
+        current.requestId !== null
+          ? api.renderer.resumePresentation({
+              path: current.path,
+              requestId: current.requestId,
+              ...request.viewport,
+              scale: request.transform.scale,
+              offsetX: request.transform.offsetX,
+              offsetY: request.transform.offsetY,
+            })
+          : api.renderer.syncViewport(request.viewport);
 
       if (request.transform) {
         lastTransformRef.current = request.transform;
       }
 
       void operation
-        .catch((error) =>
-          console.error("[useViewportSync] update_viewport failed:", error),
-        )
+        .catch((error) => window.reportError(error))
         .finally(() => {
           viewportSyncInFlightRef.current = false;
 
@@ -305,10 +314,12 @@ export function useViewportSync(
     if (!isActiveRef.current) return;
 
     const viewport = measureRendererViewport(viewportRef.current);
+
     setIsViewportReady(viewport !== null);
     if (!viewport) return;
 
     const previousViewport = lastMeasuredViewportRef.current;
+
     if (
       previousViewport &&
       previousViewport.x === viewport.x &&
@@ -373,34 +384,9 @@ export function useViewportSync(
     viewportRef,
   ]);
 
-  const resumeRendererPresentation = useCallback(() => {
-    if (!isActive) return;
-
-    const viewport = measureRendererViewport(viewportRef.current);
-
-    if (!viewport) return;
-
-    const transform = currentTransformRef.current;
-
-    api.renderer
-      .resumePresentation({
-        ...viewport,
-        scale: transform.scale,
-        offsetX: transform.offsetX,
-        offsetY: transform.offsetY,
-      })
-      .catch((error) =>
-        console.error(
-          "[useViewportSync] resume_renderer_presentation failed:",
-          error,
-        ),
-      );
-  }, [isActive, viewportRef]);
-
   useEffect(() => {
     if (isActive) return;
 
-    setRequestId(null);
     setIsViewportReady(false);
 
     lastMeasuredViewportRef.current = null;
@@ -415,176 +401,63 @@ export function useViewportSync(
       transformFrameRef.current = null;
     }
     pendingTransformRef.current = null;
-
-    if (fullDecodeTimeoutRef.current !== null) {
-      clearTimeout(fullDecodeTimeoutRef.current);
-      fullDecodeTimeoutRef.current = null;
-    }
   }, [commitPendingViewportTransform, isActive]);
 
   useEffect(() => {
     if (!isActive || !isViewportReady) return;
-
-    if (!viewportRef.current || !imagePath) {
-      lastLoadPathRef.current = null;
-      lastSwapPathRef.current = null;
-      activeImagePathRef.current = null;
-      setRequestId(null);
-      pendingFullRequestRef.current = null;
-      currentRendererImagePath = null;
-      void api.renderer.clearRenderer();
-
-      return;
-    }
-
     const viewport = measureRendererViewport(viewportRef.current);
 
-    if (!viewport) return;
+    if (viewport && sourcePath !== imagePath)
+      selectRendererSource(imagePath, viewport, isScrubbing);
+  }, [
+    isActive,
+    isViewportReady,
+    viewportRef,
+    imagePath,
+    sourcePath,
+    isScrubbing,
+  ]);
 
-    const proxyPath = thumbnailPath ?? preview?.path ?? null;
+  useEffect(() => {
+    if (!isActive || !isViewportReady || requestId == null) return;
+    const viewport = measureRendererViewport(viewportRef.current);
 
-    if (
-      lastLoadPathRef.current === imagePath ||
-      currentRendererImagePath === imagePath
-    ) {
-      lastLoadPathRef.current = imagePath;
-      activeImagePathRef.current = imagePath;
-      resumeRendererPresentation();
+    if (viewport)
+      queueRendererViewport({
+        viewport,
+        transform: currentTransformRef.current,
+      });
+  }, [
+    isActive,
+    isViewportReady,
+    requestId,
+    viewportRef,
+    queueRendererViewport,
+  ]);
+
+  useEffect(() => {
+    const proxyPath = preview?.path ?? thumbnailPath;
+
+    if (isViewportReady && requestId != null && proxyPath)
+      showProxy(requestId, proxyPath);
+  }, [isViewportReady, requestId, preview?.path, thumbnailPath]);
+
+  // A delayed selection receipt must also wake the full decode after scrubbing.
+  useEffect(() => {
+    if (!pending || !isViewportReady || requestId == null || isScrubbing)
+      return;
+    if (!deferred) {
+      developSource(requestId);
 
       return;
     }
+    const timer = window.setTimeout(
+      () => developSource(requestId),
+      FULL_DECODE_DEBOUNCE_MS,
+    );
 
-    lastLoadPathRef.current = imagePath;
-    lastSwapPathRef.current = null;
-    activeImagePathRef.current = imagePath;
-    setRequestId(null);
-    pendingFullRequestRef.current = null;
-
-    if (proxyPath) {
-      lastSwapPathRef.current = proxyPath;
-    }
-
-    const shouldDeferFull = isScrubbing;
-
-    currentRendererImagePath = imagePath;
-    const selectedEdits = useActiveSidecarStore.getState();
-
-    api.renderer
-      .loadImage({
-        path: imagePath,
-        ...(selectedEdits.imagePath === imagePath &&
-          selectedEdits.sidecar && { sidecar: selectedEdits.sidecar }),
-        previewPath: proxyPath,
-        viewportX: viewport.x,
-        viewportY: viewport.y,
-        viewportWidth: viewport.width,
-        viewportHeight: viewport.height,
-        deferFullImageLoad: shouldDeferFull,
-      })
-      .then((nextRequestId) => {
-        if (!isActiveRef.current || activeImagePathRef.current !== imagePath) {
-          return;
-        }
-
-        setRequestId(nextRequestId);
-        resumeRendererPresentation();
-
-        if (shouldDeferFull) {
-          pendingFullRequestRef.current = {
-            path: imagePath,
-            requestId: nextRequestId,
-          };
-        }
-      })
-      .catch((error) => {
-        if (currentRendererImagePath === imagePath) {
-          currentRendererImagePath = null;
-        }
-
-        if (lastLoadPathRef.current === imagePath) {
-          lastLoadPathRef.current = null;
-        }
-
-        console.error("[ViewportSync] load_image failed:", error);
-      });
-  }, [
-    imagePath,
-    viewportRef,
-    isScrubbing,
-    thumbnailPath,
-    preview?.path,
-    isViewportReady,
-    isActive,
-    resumeRendererPresentation,
-  ]);
-
-  // Scrubbing / full decode
-  useEffect(() => {
-    if (fullDecodeTimeoutRef.current !== null) {
-      clearTimeout(fullDecodeTimeoutRef.current);
-
-      fullDecodeTimeoutRef.current = null;
-    }
-
-    if (!isActive) return;
-    if (isScrubbing) return;
-
-    fullDecodeTimeoutRef.current = window.setTimeout(() => {
-      const pending = pendingFullRequestRef.current;
-
-      if (!pending) return;
-
-      if (activeImagePathRef.current !== pending.path) {
-        pendingFullRequestRef.current = null;
-
-        return;
-      }
-
-      pendingFullRequestRef.current = null;
-
-      api.renderer
-        .startFullImageLoad({
-          path: pending.path,
-          requestId: pending.requestId,
-        })
-        .catch((error) =>
-          console.error(
-            "[useViewportSync] start_full_image_load failed:",
-            error,
-          ),
-        );
-    }, FULL_DECODE_DEBOUNCE_MS);
-
-    return () => {
-      if (fullDecodeTimeoutRef.current !== null) {
-        clearTimeout(fullDecodeTimeoutRef.current);
-
-        fullDecodeTimeoutRef.current = null;
-      }
-    };
-  }, [isScrubbing, isActive]);
-
-  // Swapping Images (thumb -> preview)
-  useEffect(() => {
-    if (!isActive) return;
-    if (!requestId) return;
-
-    const proxyPath = preview?.path ?? thumbnailPath;
-
-    if (!proxyPath) return;
-    if (lastSwapPathRef.current === proxyPath) return;
-
-    lastSwapPathRef.current = proxyPath;
-
-    api.renderer
-      .swapRequestedTexture({ path: proxyPath, requestId })
-      .catch((error) =>
-        console.error(
-          "[useViewportSync] swap_requested_texture failed:",
-          error,
-        ),
-      );
-  }, [preview?.path, requestId, thumbnailPath, isActive]);
+    return () => window.clearTimeout(timer);
+  }, [pending, deferred, isViewportReady, requestId, isScrubbing]);
 
   // Resize Listeners
   useEffect(() => {
@@ -597,6 +470,7 @@ export function useViewportSync(
     // ResizeObserver runs after layout. Send that rectangle immediately and let
     // the in-flight request coalesce subsequent layout changes.
     const resizeObserver = new ResizeObserver(syncRendererViewport);
+
     resizeObserver.observe(viewportElement);
     window.addEventListener("resize", syncRendererViewport);
     syncRendererViewport();
@@ -623,10 +497,10 @@ export function useViewportSync(
   }, [offsetX, offsetY, scale, updateRendererTransform]);
 
   useEffect(() => {
-    if (!isActive || !preview) return;
+    if (!isActive || !showingImage) return;
 
     updateRendererTransform(currentTransformRef.current);
-  }, [isActive, preview, updateRendererTransform]);
+  }, [isActive, showingImage, updateRendererTransform]);
 
   useEffect(
     () => () => {
@@ -638,6 +512,7 @@ export function useViewportSync(
   );
 
   return {
+    source,
     getTransform: getRendererTransform,
     updateTransform: updateRendererTransform,
   };

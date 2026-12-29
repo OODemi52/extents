@@ -6,9 +6,9 @@ import type {
 } from "@/types/inspection";
 import type { AdjustmentField, EditRecipe } from "@/types/sidecar";
 
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { useRendererSource } from "@/features/interaction-viewport/store/renderer-source";
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { api } from "@/services/api";
 import { useImageStore } from "@/store/image-store";
@@ -23,6 +23,7 @@ type ScopeKind = DisplayScopeKind | "cube";
 type ScopeFrame = GamutScope | DisplayScope;
 type Source = Pick<GamutScopeRequest, "path" | "processVersion"> & {
   kind: ScopeKind;
+  requestId: number;
 };
 type Capture = { source: Source; data?: ScopeFrame; error?: string };
 // Detail and Inspector share one native renderer. A submitted readback can finish after unmount.
@@ -54,14 +55,20 @@ export function useLiveScope(kind: ScopeKind, active: boolean) {
   const sidecar = useActiveSidecarStore((state) =>
     state.imagePath === path ? state.sidecar : null,
   );
+  const requestId = useRendererSource((state) =>
+    state?.phase === "ready" && state.path === path ? state.requestId : null,
+  );
+  const failed = useRendererSource(
+    (state) => state?.path === path && state?.phase === "failed",
+  );
   const recipe = sidecar?.recipe;
   const version = sidecar?.process_version;
   const source = useMemo<Source | null>(
     () =>
-      path && version === 1
-        ? { path, processVersion: version, kind }
+      path && version === 1 && requestId !== null
+        ? { path, processVersion: version, kind, requestId }
         : null,
-    [path, version, kind],
+    [path, version, kind, requestId],
   );
   const [capture, setCapture] = useState<Capture | null>(null);
   const latest = useRef(recipe);
@@ -181,24 +188,18 @@ export function useLiveScope(kind: ScopeKind, active: boolean) {
     }
     notify.current = refresh;
     schedule();
-    const subscription = listen<string>(
-      "renderer-source-ready",
-      ({ payload }) => {
-        if (active && payload === selected.path) refresh(false);
-      },
-    );
 
     return () => {
       active = false;
       notify.current = null;
       window.clearTimeout(timer);
-      void subscription.then((unlisten) => unlisten());
     };
   }, [source]);
 
   const current = capture?.source === source ? capture : null;
 
   return {
+    failed,
     data: current?.data,
     error: current?.error,
     updating: Boolean(

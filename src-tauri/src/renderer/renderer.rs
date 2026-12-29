@@ -1,5 +1,6 @@
 use super::context::{GpuContext, SurfaceContext};
 use super::display_resources::DisplayResources;
+use super::image_load::DecodedInput;
 use super::image_request::ImageRequest;
 use super::input::{DevelopmentSource, Input, OutputTransformSettings, SourceMetadata};
 use super::inspection::{
@@ -15,11 +16,9 @@ use crate::core::sidecar::Sidecar;
 use anyhow::Result;
 use log::{error, info};
 use std::path::Path;
-use tauri::async_runtime::JoinHandle;
-use tauri::{Emitter, WebviewWindow};
+use tauri::WebviewWindow;
 
 pub struct Renderer {
-    window: WebviewWindow,
     gpu: GpuContext,
     surface: SurfaceContext,
     processing_graph: ImageProcessingGraph,
@@ -41,7 +40,7 @@ impl Renderer {
             Err(error) => return Err(error),
         };
 
-        let surface = match SurfaceContext::new(window.clone(), &gpu) {
+        let surface = match SurfaceContext::new(window, &gpu) {
             Ok(surface) => surface,
             Err(error) => return Err(error),
         };
@@ -56,14 +55,13 @@ impl Renderer {
 
         let viewer = Viewer::new(surface.width(), surface.height());
 
-        let image_request = ImageRequest::new();
+        let image_request = ImageRequest::default();
 
         let render_schedule = RenderSchedule::new();
         let inspection =
             InspectionSnapshot::empty(surface.format(), surface.width(), surface.height());
 
         let mut renderer = Self {
-            window,
             gpu,
             surface,
             processing_graph,
@@ -85,21 +83,19 @@ impl Renderer {
     }
 
     pub fn begin_image_request(&mut self, path: &str, sidecar: Option<&Sidecar>) -> u64 {
-        self.full_source_path = None;
+        // Keep reusable allocations, but never present the previous photo while
+        // the newly selected source is waiting for its first pixels.
+        self.clear();
         self.source_recipe.select(path, sidecar);
         self.image_request.begin_request()
     }
 
-    pub fn attach_load_handle(&mut self, request_id: u64, handle: JoinHandle<()>) {
-        self.image_request.attach_load_handle(request_id, handle);
+    pub(super) fn owns_request(&self, path: &str, request_id: u64) -> bool {
+        self.image_request.generation() == request_id && self.source_recipe.selected(path)
     }
 
-    pub fn complete_image_request(&mut self, request_id: u64) {
-        self.image_request.complete_request(request_id);
-    }
-
-    pub fn is_request_active(&self, request_id: u64) -> bool {
-        self.image_request.is_request_active(request_id)
+    pub(super) fn is_request_active(&self, path: &str, request_id: u64) -> bool {
+        self.image_request.is_request_active(request_id) && self.source_recipe.selected(path)
     }
 
     pub fn update_vertices(&mut self) {
@@ -150,18 +146,33 @@ impl Renderer {
     /// Sets the current input as the live display image.
     pub(super) fn set_input(
         &mut self,
-        input: Input,
-        input_build_ms: Option<f64>,
+        decoded: DecodedInput,
         full_path: Option<&str>,
-        saved: Option<&Sidecar>,
-    ) {
+    ) -> Result<(), String> {
+        let DecodedInput {
+            input,
+            build_ms,
+            saved,
+        } = decoded;
         let image = input.image();
         let dimensions = image.dimensions();
+        image.check_texture_limit(self.gpu.device.limits().max_texture_dimension_2d)?;
+        // A delayed thumbnail cannot replace an already visible larger preview.
+        if full_path.is_none()
+            && self.has_image
+            && dimensions.width().max(dimensions.height())
+                <= self
+                    .processing_graph
+                    .output_width()
+                    .max(self.processing_graph.output_height())
+        {
+            return Ok(());
+        }
         let development_source = input.development_source();
         let output_transform = input.output_transform();
 
         self.display_checkboard(image.has_transparency());
-        let edits = self.source_recipe.bind_input(saved);
+        let edits = self.source_recipe.bind_input(saved.as_ref());
         self.upload_source_image(&input, &edits);
         self.inspection.pipeline.user_exposure_ev = edits.recipe.exposure_ev;
         self.update_inspection_for_input(
@@ -172,13 +183,13 @@ impl Renderer {
             input.source_metadata(),
             output_transform,
         );
-        self.inspection.timings.input_build_ms = input_build_ms;
+        self.inspection.timings.input_build_ms = Some(build_ms);
         self.full_source_path = full_path.map(str::to_owned);
-        if let Some(path) = full_path {
-            if let Err(error) = self.window.emit("renderer-source-ready", path) {
-                log::warn!("Could not publish full source readiness: {error}");
-            }
+        self.render();
+        if full_path.is_some() {
+            self.image_request.clear();
         }
+        Ok(())
     }
 
     pub(super) fn full_source_path(&self) -> Option<&str> {
@@ -196,7 +207,7 @@ impl Renderer {
         .then(|| self.image_request.generation())
     }
 
-    pub(super) fn is_scope_source_selected(&self, path: &str) -> bool {
+    pub(super) fn is_source_selected(&self, path: &str) -> bool {
         self.source_recipe.selected(path)
     }
 
@@ -305,8 +316,8 @@ impl Renderer {
         self.has_image = false;
         self.inspection.has_image = false;
         self.inspection.image = None;
-        self.inspection.pipeline.camera_white_balance = None;
-        self.inspection.pipeline.white_balance = None;
+        self.inspection.pipeline = PipelineInspection::default();
+        self.inspection.timings = Default::default();
 
         self.render();
     }

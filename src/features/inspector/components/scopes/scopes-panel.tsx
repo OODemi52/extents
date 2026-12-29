@@ -82,7 +82,7 @@ function ScopeViewer() {
     mode === "cie" || mode === "vectorscope" || mode === "cube" ? mode : null;
   const kind =
     mode === "cie" ? coordinates : mode === "parade" ? "waveform" : mode;
-  const { data, error, retry, updating } = useLiveScope(kind, true);
+  const { data, error, failed, retry, updating } = useLiveScope(kind, true);
   const display = data && "counts" in data ? data : undefined;
   const cube = data && "samples" in data ? data : undefined;
   const defined = useMemo(
@@ -208,7 +208,7 @@ function ScopeViewer() {
         )}
         {!data && !error && (
           <span className="scope-status" role="status">
-            Waiting for image…
+            {failed ? "Photo unavailable" : "Waiting for image…"}
           </span>
         )}
         {error && (

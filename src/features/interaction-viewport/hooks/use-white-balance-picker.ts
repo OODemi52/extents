@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 
+import { sourceIsReady } from "../store/renderer-source";
 import { useWhiteBalancePickerStore } from "../store/white-balance-picker-store";
 
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
@@ -67,7 +68,13 @@ export function useWhiteBalancePicker(
       if (moved > 4) return;
       const selection = useActiveSidecarStore.getState();
 
-      if (selection.imagePath !== path || !selection.sidecar) return;
+      if (
+        !sourceIsReady(path) ||
+        selection.imagePath !== path ||
+        !selection.sidecar
+      )
+        return;
+      useWhiteBalancePickerStore.setState({ error: null });
       const id = ++request;
       const stillCurrent = () => {
         const files = useImageStore.getState();
@@ -75,6 +82,7 @@ export function useWhiteBalancePicker(
 
         return (
           current &&
+          sourceIsReady(path) &&
           id === request &&
           useWhiteBalancePickerStore.getState().session === session &&
           files.selectedIndex !== null &&
@@ -106,10 +114,7 @@ export function useWhiteBalancePicker(
         });
         useWhiteBalancePickerStore.getState().cancel();
       } catch (error) {
-        if (
-          stillCurrent() &&
-          useActiveSidecarStore.getState().sidecar === selection.sidecar
-        )
+        if (stillCurrent())
           useWhiteBalancePickerStore.setState({
             error: String(error).replace(/^\[pick_white_balance, .*?\]: /, ""),
           });

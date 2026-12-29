@@ -23,6 +23,7 @@ mod white_balance;
 
 pub use context::GpuContext;
 pub use context::SurfaceContext;
+pub use image_load::FullImageInfo;
 pub use inspection::{DisplayScope, DisplayScopeKind, GamutScope, InspectionSnapshot};
 pub use manager::{RendererManager, RendererManagerHandle};
 pub use renderer::Renderer;

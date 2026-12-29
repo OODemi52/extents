@@ -2,6 +2,10 @@ import type { AdjustmentField } from "@/types/sidecar";
 
 import { useCallback, useRef } from "react";
 
+import {
+  sourceIsReady,
+  useRendererSource,
+} from "@/features/interaction-viewport/store/renderer-source";
 import { isSelected, selectedPhoto } from "@/features/sidecar/selection";
 import { useImageStore } from "@/store/image-store";
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
@@ -9,6 +13,9 @@ import { DEFAULT_EDIT_RECIPE } from "@/types/sidecar";
 
 export function useBasicAdjustments(active = true) {
   const selected = useImageStore(selectedPhoto);
+  const developed = useRendererSource(
+    (source) => source?.phase === "ready" && source.path === selected,
+  );
   const owner = useActiveSidecarStore((s) => s.imagePath);
   const session = useActiveSidecarStore((s) => s.session);
   const retainedSidecarRef = useRef(useActiveSidecarStore.getState().sidecar);
@@ -26,6 +33,7 @@ export function useBasicAdjustments(active = true) {
       if (
         !state.sidecar ||
         !isSelected(state.imagePath) ||
+        !sourceIsReady(state.imagePath) ||
         state.imagePath !== selected ||
         state.session !== session
       )
@@ -39,12 +47,13 @@ export function useBasicAdjustments(active = true) {
     [active, selected, session],
   );
 
-  const ready = Boolean(active && sidecar && selected && selected === owner);
+  const assigned = Boolean(active && sidecar && selected && selected === owner);
+
   return {
-    ready,
+    ready: assigned && developed,
     session,
     recipe:
-      (ready || !active) && sidecar ? sidecar.recipe : DEFAULT_EDIT_RECIPE,
+      (assigned || !active) && sidecar ? sidecar.recipe : DEFAULT_EDIT_RECIPE,
     setAdjustment,
   };
 }

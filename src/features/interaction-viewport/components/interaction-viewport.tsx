@@ -10,6 +10,7 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 
+import { retryRendererSource } from "../store/renderer-source";
 import { useImagePreview } from "../hooks/use-image-preview";
 import { useViewportThumbnail } from "../hooks/use-viewport-thumbnail";
 import { useImageTransform } from "../hooks/use-image-transform";
@@ -77,11 +78,7 @@ export const InteractionViewport = memo(function InteractionViewport({
     rendererActive ? state.isScrubbing : false,
   );
 
-  const {
-    preview,
-    isLoading: isPreviewLoading,
-    error: previewError,
-  } = useImagePreview(imagePath, {
+  const { preview } = useImagePreview(imagePath, {
     enabled: rendererActive && Boolean(imagePath) && !isScrubbing,
   });
 
@@ -89,7 +86,7 @@ export const InteractionViewport = memo(function InteractionViewport({
     rendererActive ? imagePath : null,
   );
   const { scale, offsetX, offsetY, mode, setMode, setTransform } =
-    useImageTransform(imagePath, rendererActive);
+    useImageTransform(rendererActive);
 
   const commitStoredTransform = useCallback(
     (transform: ImageTransform, transformMode: ImageTransformMode) => {
@@ -98,7 +95,7 @@ export const InteractionViewport = memo(function InteractionViewport({
     [setTransform],
   );
 
-  const { getTransform, updateTransform } = useViewportSync(
+  const { source, getTransform, updateTransform } = useViewportSync(
     viewportRef,
     preview,
     thumbnailPath,
@@ -227,15 +224,18 @@ export const InteractionViewport = memo(function InteractionViewport({
     return () => viewport.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown, rendererActive]);
 
-  const isIdle = rendererActive && !isLoading && !isPreviewLoading;
+  const failed = source?.phase === "failed";
+  const developing = Boolean(
+    rendererActive && imagePath && !failed && source?.phase !== "ready",
+  );
+  const isIdle = rendererActive && !isLoading && !developing;
   const hasOpenFolder = Boolean(currentFolderPath);
   const showNoFolder = isIdle && !hasOpenFolder && !imagePath;
   const showEmptyFolder =
     isIdle && hasOpenFolder && fileCount === 0 && !imagePath;
   const showFilteredEmpty =
     isIdle && fileCount > 0 && filteredFiles.length === 0;
-  const showNoSelection =
-    isIdle && filteredFiles.length > 0 && !imagePath && !previewError;
+  const showNoSelection = isIdle && filteredFiles.length > 0 && !imagePath;
   const showScanError = isIdle && Boolean(folderScanError);
   const folderName =
     currentFolderPath?.split(/[/\\]/).filter(Boolean).pop() ?? "This folder";
@@ -243,7 +243,7 @@ export const InteractionViewport = memo(function InteractionViewport({
   return (
     <div
       ref={viewportRef}
-      aria-busy={isLoading || isPreviewLoading}
+      aria-busy={isLoading || developing}
       aria-keyshortcuts="ArrowLeft ArrowRight Home End"
       aria-label="Photo preview"
       className={`relative flex h-full w-full flex-grow touch-none items-center justify-center bg-transparent p-4 ${pickingWhiteBalance ? "cursor-crosshair" : ""}`}
@@ -267,12 +267,23 @@ export const InteractionViewport = memo(function InteractionViewport({
         </div>
       ) : null}
 
-      {rendererActive &&
-      previewError &&
-      !showFilteredEmpty &&
-      !showScanError ? (
+      {developing && !showScanError && (
         <div
-          className="absolute inset-0 z-10 flex items-center justify-center bg-[#191919]/95 p-6"
+          className={`pointer-events-none absolute inset-0 flex items-end justify-center pb-5 ${source?.showingProxy ? "" : "bg-[#191919]"}`}
+        >
+          <span
+            className="rounded-md bg-black/75 px-3 py-1.5 text-xs text-zinc-200"
+            role="status"
+          >
+            {source?.showingProxy
+              ? "Preview · Loading full photo…"
+              : "Loading photo…"}
+          </span>
+        </div>
+      )}
+      {imagePath && failed && !showScanError ? (
+        <div
+          className="absolute inset-0 z-10 flex items-center justify-center bg-[#191919] p-6"
           data-filter-ui="true"
           role="alert"
         >
@@ -285,12 +296,18 @@ export const InteractionViewport = memo(function InteractionViewport({
             />
             <div className="space-y-1">
               <p className="text-sm font-semibold text-zinc-100">
-                Preview unavailable
+                Couldn’t load the full photo
               </p>
-              <p className="text-xs leading-5 text-zinc-400">
-                This photo could not be prepared for viewing. Choose another
-                photo.
+              <p className="break-words text-xs leading-5 text-zinc-400">
+                {source.error || "Choose another photo or try again."}
               </p>
+              <button
+                className="editor-focus-ring rounded-md bg-zinc-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-600"
+                type="button"
+                onClick={() => retryRendererSource(imagePath)}
+              >
+                Retry photo
+              </button>
             </div>
           </div>
         </div>

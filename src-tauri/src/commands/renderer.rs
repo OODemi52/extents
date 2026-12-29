@@ -1,7 +1,9 @@
 use crate::app::AppState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
-use crate::renderer::{DisplayScopeKind, InspectionSnapshot, RenderState, RendererManager};
+use crate::renderer::{
+    DisplayScopeKind, FullImageInfo, InspectionSnapshot, RenderState, RendererManager,
+};
 use log::{info, warn};
 use tauri::State;
 
@@ -28,48 +30,44 @@ pub fn resize_surface(width: u32, height: u32, state: State<AppState>) {
 pub fn load_image(
     path: String,
     sidecar: Option<Sidecar>,
-    preview_path: Option<String>,
     viewport_x: f32,
     viewport_y: f32,
     viewport_width: f32,
     viewport_height: f32,
-    defer_full_image_load: Option<bool>,
     state: State<AppState>,
 ) -> Result<u64, String> {
     info!("[CMD] Loading image from path: {}", path);
-    let defer_full = defer_full_image_load.unwrap_or(false);
     if let Some(sidecar) = &sidecar {
         sidecar.validate(&path).map_err(|error| error.to_string())?;
     }
 
-    RendererManager::load_image(
-        state.renderer_manager.clone(),
-        path,
+    let mut manager = RendererManager::lock(&state.renderer_manager)?;
+    manager.load_image(
+        &path,
         sidecar.as_ref(),
-        preview_path,
         viewport_x,
         viewport_y,
         viewport_width,
         viewport_height,
-        defer_full,
     )
 }
 
 #[tauri::command]
-pub fn start_full_image_load(
+pub async fn start_full_image_load(
     path: String,
     request_id: u64,
-    state: State<AppState>,
-) -> Result<(), String> {
+    state: State<'_, AppState>,
+) -> Result<FullImageInfo, String> {
     info!(
         "[CMD] start_full_image_load request {} path {}",
         request_id, path
     );
-    RendererManager::start_full_image_load(state.renderer_manager.clone(), path, request_id)
+    RendererManager::start_full_image_load(state.renderer_manager.clone(), path, request_id).await
 }
 
 #[tauri::command]
 pub async fn swap_requested_texture(
+    source_path: String,
     path: String,
     request_id: u64,
     state: State<'_, AppState>,
@@ -78,7 +76,13 @@ pub async fn swap_requested_texture(
         "[CMD] swap_requested_texture request {} path {}",
         request_id, path
     );
-    RendererManager::swap_requested_texture(state.renderer_manager.clone(), path, request_id).await
+    RendererManager::swap_requested_texture(
+        state.renderer_manager.clone(),
+        source_path,
+        path,
+        request_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -179,6 +183,8 @@ pub fn suspend_renderer_presentation(state: State<AppState>) {
 
 #[tauri::command]
 pub fn resume_renderer_presentation(
+    path: String,
+    request_id: u64,
     x: f32,
     y: f32,
     width: f32,
@@ -189,9 +195,9 @@ pub fn resume_renderer_presentation(
     state: State<AppState>,
 ) {
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => {
-            manager.resume_renderer_presentation(x, y, width, height, scale, offset_x, offset_y)
-        }
+        Ok(mut manager) => manager.resume_renderer_presentation(
+            &path, request_id, x, y, width, height, scale, offset_x, offset_y,
+        ),
         Err(error) => warn!("{error}"),
     }
 }

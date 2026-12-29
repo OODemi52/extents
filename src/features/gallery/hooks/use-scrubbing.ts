@@ -1,34 +1,22 @@
-import { useRef, useCallback, useEffect } from "react";
+import { useCallback } from "react";
 
 import { useImageStore } from "@/store/image-store";
 
-export function useScrubbing(settleDelay: number = 250) {
-  const setIsScrubbing = useImageStore((state) => state.setIsScrubbing);
-  const scrubTimeout = useRef<number | null>(null);
+// Grid, Detail and Inspector drive the same scrubbing flag. Its last timer
+// must settle even if the originating view unmounts during navigation.
+let settleTimer: number | undefined;
 
-  const clearScrubTimeout = useCallback(() => {
-    if (scrubTimeout.current !== null) {
-      clearTimeout(scrubTimeout.current);
-      scrubTimeout.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    return clearScrubTimeout;
-  }, [clearScrubTimeout]);
-
+export function useScrubbing(settleDelay = 250) {
   const startScrubbing = useCallback(() => {
-    if (!useImageStore.getState().isScrubbing) {
-      setIsScrubbing(true);
-    }
+    const store = useImageStore.getState();
 
-    clearScrubTimeout();
-
-    scrubTimeout.current = window.setTimeout(() => {
-      scrubTimeout.current = null;
-      setIsScrubbing(false);
+    if (!store.isScrubbing) store.setIsScrubbing(true);
+    window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(() => {
+      settleTimer = undefined;
+      useImageStore.getState().setIsScrubbing(false);
     }, settleDelay);
-  }, [setIsScrubbing, clearScrubTimeout, settleDelay]);
+  }, [settleDelay]);
 
   return { startScrubbing };
 }
