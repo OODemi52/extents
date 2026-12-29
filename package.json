@@ -6,7 +6,7 @@
   "scripts": {
     "agent:edit": "node scripts/agent-edit.mjs",
     "mcp:extents": "node scripts/extents-mcp.mjs",
-    "test:ui": "npm run build && node scripts/ui/edits.mjs && node scripts/ui/renderer.mjs && node scripts/ui/recovery.mjs && node scripts/ui/navigation.mjs && node scripts/ui/picker.mjs && node scripts/ui/geometry.mjs",
+    "test:ui": "npm run build && node scripts/ui/edits.mjs && node scripts/ui/renderer.mjs && node scripts/ui/recovery.mjs && node scripts/ui/navigation.mjs && node scripts/ui/picker.mjs && node scripts/ui/geometry.mjs && node scripts/ui/viewport.mjs",
     "test:agent": "node --test scripts/agent/*.test.mjs",
     "dev": "vite",
     "build": "tsc && vite build",

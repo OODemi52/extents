@@ -26,9 +26,9 @@ type RendererViewport = {
   height: number;
 };
 
-type RendererViewportRequest = {
-  transform?: ImageTransform;
-  viewport: RendererViewport;
+type RendererViewportRequest = RendererViewport & {
+  path: string;
+  requestId: number;
 };
 
 function transformsMatch(left: ImageTransform, right: ImageTransform) {
@@ -139,7 +139,7 @@ export function useViewportSync(
   );
   const imagePathRef = useRef(imagePath);
 
-  const viewportSyncInFlightRef = useRef(false);
+  const viewportSyncInFlightRef = useRef<RendererViewportRequest | null>(null);
   const pendingViewportRequestRef = useRef<RendererViewportRequest | null>(
     null,
   );
@@ -187,6 +187,8 @@ export function useViewportSync(
     pendingTransformRef.current = null;
 
     if (!transform || !isActiveRef.current || !showingImageRef.current) return;
+    // The queued viewport sends the latest transform with its own rectangle.
+    if (pendingViewportRequestRef.current) return;
     if (transformsMatch(lastTransformRef.current, transform)) return;
 
     lastTransformRef.current = transform;
@@ -218,53 +220,52 @@ export function useViewportSync(
 
   const flushRendererViewport = useCallback(
     function flushRendererViewportRequest() {
-      if (viewportSyncInFlightRef.current || !isActiveRef.current) return;
-
       const request = pendingViewportRequestRef.current;
 
+      if (!request || !isActiveRef.current) return;
+      if (viewportSyncInFlightRef.current?.requestId === request.requestId)
+        return;
+
       pendingViewportRequestRef.current = null;
+      const source = useRendererSource.getState();
 
-      if (!request) return;
+      if (
+        request.path !== imagePathRef.current ||
+        source?.path !== request.path ||
+        source.requestId !== request.requestId
+      )
+        return;
 
-      viewportSyncInFlightRef.current = true;
+      // A resize can wait behind a previous receipt while the user zooms or
+      // resets to Fit. Read the transform at dispatch, never at enqueue time.
+      const transform = currentTransformRef.current;
 
-      const current = useRendererSource.getState();
-      const operation =
-        request.transform &&
-        current &&
-        current.path === imagePathRef.current &&
-        current.requestId !== null
-          ? api.renderer.resumePresentation({
-              path: current.path,
-              requestId: current.requestId,
-              ...request.viewport,
-              scale: request.transform.scale,
-              offsetX: request.transform.offsetX,
-              offsetY: request.transform.offsetY,
-            })
-          : api.renderer.syncViewport(request.viewport);
-
-      if (request.transform) {
-        lastTransformRef.current = request.transform;
-      }
-
-      void operation
+      viewportSyncInFlightRef.current = request;
+      lastTransformRef.current = transform;
+      void api.renderer
+        .resumePresentation({ ...request, ...transform })
         .catch((error) => window.reportError(error))
         .finally(() => {
-          viewportSyncInFlightRef.current = false;
-
-          if (pendingViewportRequestRef.current && isActiveRef.current) {
-            flushRendererViewportRequest();
-          }
+          if (viewportSyncInFlightRef.current !== request) return;
+          viewportSyncInFlightRef.current = null;
+          flushRendererViewportRequest();
         });
     },
     [],
   );
 
   const queueRendererViewport = useCallback(
-    (request: RendererViewportRequest) => {
-      pendingViewportRequestRef.current = request;
+    (viewport: RendererViewport) => {
+      const source = useRendererSource.getState();
 
+      // The selection receipt will present the current rectangle once owned.
+      if (source?.requestId == null || source.path !== imagePathRef.current)
+        return;
+      pendingViewportRequestRef.current = {
+        ...viewport,
+        path: source.path,
+        requestId: source.requestId,
+      };
       flushRendererViewport();
     },
     [flushRendererViewport],
@@ -331,11 +332,7 @@ export function useViewportSync(
     }
     lastMeasuredViewportRef.current = viewport;
 
-    if (!previousViewport) {
-      queueRendererViewport({ viewport });
-
-      return;
-    }
+    if (!previousViewport) return;
 
     const widthChanged = previousViewport.width !== viewport.width;
     const heightChanged = previousViewport.height !== viewport.height;
@@ -347,16 +344,10 @@ export function useViewportSync(
         !transformsMatch(currentTransformRef.current, FIT_IMAGE_TRANSFORM)
       ) {
         applyViewportTransform(FIT_IMAGE_TRANSFORM);
-        queueRendererViewport({
-          transform: FIT_IMAGE_TRANSFORM,
-          viewport,
-        });
         commitTransformRef.current(FIT_IMAGE_TRANSFORM, "fit");
-
-        return;
       }
 
-      queueRendererViewport({ viewport });
+      queueRendererViewport(viewport);
 
       return;
     }
@@ -372,7 +363,7 @@ export function useViewportSync(
       : currentTransformRef.current;
 
     applyViewportTransform(transform);
-    queueRendererViewport({ transform, viewport });
+    queueRendererViewport(viewport);
 
     if (widthChanged || heightChanged) {
       scheduleViewportTransformCommit(modeRef.current);
@@ -422,11 +413,7 @@ export function useViewportSync(
     if (!isActive || !isViewportReady || requestId == null) return;
     const viewport = measureRendererViewport(viewportRef.current);
 
-    if (viewport)
-      queueRendererViewport({
-        viewport,
-        transform: currentTransformRef.current,
-      });
+    if (viewport) queueRendererViewport(viewport);
   }, [
     isActive,
     isViewportReady,
@@ -467,17 +454,18 @@ export function useViewportSync(
 
     if (!viewportElement) return;
 
-    // ResizeObserver runs after layout. Send that rectangle immediately and let
-    // the in-flight request coalesce subsequent layout changes.
     const resizeObserver = new ResizeObserver(syncRendererViewport);
 
     resizeObserver.observe(viewportElement);
     window.addEventListener("resize", syncRendererViewport);
-    syncRendererViewport();
+    // Initial loading can start in a hidden window. When restoring an existing
+    // photo, wait for layout so Grid's panel sizes never become the zoom anchor.
+    if (!useRendererSource.getState()) syncRendererViewport();
 
     return () => {
       resizeObserver.disconnect();
       window.removeEventListener("resize", syncRendererViewport);
+      viewportSyncInFlightRef.current = null;
       pendingViewportRequestRef.current = null;
 
       if (viewportTransformCommitTimerRef.current !== null) {
