@@ -264,11 +264,14 @@ export const VirtualGrid = memo(
           // away from it, anchor the first visible row at its previous offset.
           // On expansion the browser can already have clamped scrollTop to
           // the bottom of the taller viewport, still with the old columns.
+          const clampedAtBottom =
+            height > previousViewport.height &&
+            Math.abs(top - (element.scrollHeight - element.clientHeight)) < 1;
           const keepSelection =
             selected >= 0 &&
             selectedTop >= top &&
             selectedTop + previousGeometry.cellSize <=
-              top + Math.max(previousViewport.height, height);
+              top + (clampedAtBottom ? height : previousViewport.height);
           const anchor = keepSelection
             ? selected
             : Math.floor(top / previousGeometry.rowStride) *

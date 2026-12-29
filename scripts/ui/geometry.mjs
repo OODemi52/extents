@@ -139,6 +139,31 @@ await withEditor(async (page) => {
   console.log(
     "PASS End, Home and wheel scroll survive resize before scroll rAF",
   );
+  await resize(1280, 600);
+  await grid.evaluate((el) => (el.scrollTop = 4000));
+  await frames();
+  // Select the rendered item at index 186 in the sorted view, then leave it
+  // below the fold. Growing the window must not turn it into the anchor.
+  await grid.evaluate((el) => {
+    const path = el.querySelector('[aria-posinset="187"]').ariaLabel;
+    window.ui.select(
+      window.ui.album.getState().files.findIndex((file) => file.path === path),
+    );
+  });
+  await frames();
+  await grid.evaluate((el) => (el.scrollTop = 4000));
+  await frames();
+  const rowOffset = (position) =>
+    grid.evaluate((el, position) => {
+      const item = el.querySelector(`[aria-posinset="${position}"]`);
+      return item.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    }, position);
+  assert.equal(await rowOffset(187), 598);
+  const originalOffset = await rowOffset(163);
+  await resize(1024, 930);
+  assert.equal(await rowOffset(163), originalOffset);
+  assert.equal(await grid.evaluate((el) => el.scrollTop), 5924);
+  await resize(1280, 800);
   await grid.press("End");
   await visible(grid, "C.png");
   await resize(900, 600);
