@@ -1,9 +1,12 @@
 use std::sync::mpsc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{ensure, Context, Result};
 use half::f16;
 
-/// Reads an RGBA16F display texture into an 8-bit sRGB RGBA buffer.
+// A single 45 MP RGBA16F image exceeds the default 256 MiB GPU buffer limit.
+// Reuse one staging buffer and convert complete rows before requesting more.
+const MAX_STAGING_BYTES: u64 = 64 * 1024 * 1024;
+
 pub(in crate::renderer) fn read_display_texture_as_rgba8(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -11,91 +14,102 @@ pub(in crate::renderer) fn read_display_texture_as_rgba8(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>> {
-    let source_bytes_per_row = width * 8;
-    let padded_bytes_per_row = align_to(source_bytes_per_row, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer_size = u64::from(padded_bytes_per_row) * u64::from(height);
+    read_bands(device, queue, texture, width, height, MAX_STAGING_BYTES)
+}
 
+fn rows_per_band(stride: u32, height: u32, limit: u64) -> Result<u32> {
+    ensure!(stride > 0 && height > 0, "empty display texture");
+    let rows = (limit / u64::from(stride)).min(u64::from(height));
+    ensure!(rows > 0, "one display row exceeds the readback limit");
+    Ok(rows as u32)
+}
+
+fn read_bands(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    ensure!(
+        width <= texture.width() && height <= texture.height(),
+        "readback exceeds display texture"
+    );
+    let row_bytes = width * 8;
+    let stride = align_to(row_bytes, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let rows = rows_per_band(stride, height, limit.min(device.limits().max_buffer_size))?;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image Output Readback Buffer"),
-        size: buffer_size,
+        size: u64::from(stride) * u64::from(rows),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Image Output Readback Encoder"),
-    });
-
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded_bytes_per_row),
-                rows_per_image: Some(height),
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in (0..height).step_by(rows as usize) {
+        let count = rows.min(height - y);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Image Output Readback Encoder"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
             },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(count),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height: count,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..u64::from(count) * u64::from(stride));
+        map_pixels(device, slice, stride, row_bytes, &mut rgba)?;
+        buffer.unmap();
+    }
+    Ok(rgba)
+}
 
-    queue.submit(std::iter::once(encoder.finish()));
-
-    let buffer_slice = buffer.slice(..);
+fn map_pixels(
+    device: &wgpu::Device,
+    slice: wgpu::BufferSlice<'_>,
+    stride: u32,
+    row_bytes: u32,
+    rgba: &mut Vec<u8>,
+) -> Result<()> {
     let (sender, receiver) = mpsc::channel();
-
-    buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
+    slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
+    device.poll(wgpu::PollType::Wait)?;
+    receiver
+        .recv()
+        .context("failed to receive renderer output")?
+        .context("failed to map renderer output texture")?;
 
-    match device.poll(wgpu::PollType::Wait) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
-    match receiver.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(anyhow!("failed to map renderer output texture: {error}")),
-        Err(error) => {
-            return Err(anyhow!(
-                "failed to receive renderer output readback: {error}"
-            ))
+    let mapped = slice.get_mapped_range();
+    for row in mapped.chunks_exact(stride as usize) {
+        for pixel in row[..row_bytes as usize].chunks_exact(8) {
+            rgba.extend_from_slice(&[
+                linear_srgb_to_u8(read_f16(pixel, 0)),
+                linear_srgb_to_u8(read_f16(pixel, 2)),
+                linear_srgb_to_u8(read_f16(pixel, 4)),
+                alpha_to_u8(read_f16(pixel, 6)),
+            ]);
         }
     }
-
-    let mapped = buffer_slice.get_mapped_range();
-    let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
-
-    for y in 0..height as usize {
-        let row_start = y * padded_bytes_per_row as usize;
-
-        for x in 0..width as usize {
-            let pixel_start = row_start + (x * 8);
-            let red = read_f16(&mapped, pixel_start);
-            let green = read_f16(&mapped, pixel_start + 2);
-            let blue = read_f16(&mapped, pixel_start + 4);
-            let alpha = read_f16(&mapped, pixel_start + 6);
-
-            rgba.push(linear_srgb_to_u8(red));
-            rgba.push(linear_srgb_to_u8(green));
-            rgba.push(linear_srgb_to_u8(blue));
-            rgba.push(alpha_to_u8(alpha));
-        }
-    }
-
-    drop(mapped);
-    buffer.unmap();
-
-    Ok(rgba)
+    Ok(())
 }
 
 fn align_to(value: u32, alignment: u32) -> u32 {
@@ -122,3 +136,7 @@ fn linear_srgb_to_u8(value: f32) -> u8 {
 fn alpha_to_u8(value: f32) -> u8 {
     ((value.clamp(0.0, 1.0) * 255.0) + 0.5) as u8
 }
+
+#[cfg(test)]
+#[path = "readback_tests.rs"]
+mod tests;
