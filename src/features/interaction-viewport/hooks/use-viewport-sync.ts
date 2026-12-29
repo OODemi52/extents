@@ -28,10 +28,18 @@ type RendererViewport = {
   frame: PresentationFrame;
 };
 
-type RendererViewportRequest = RendererViewport & {
-  path: string;
-  requestId: number;
-};
+type RendererViewportRequest = RendererViewport &
+  ({ path: string; requestId: number } | { path: null; requestId: null });
+
+function presentationTarget(path: string | null) {
+  const source = useRendererSource.getState();
+
+  if (!path || (source?.path === path && source.phase === "failed"))
+    return { path: null, requestId: null };
+  if (source?.path !== path || source.requestId == null) return null;
+
+  return { path, requestId: source.requestId };
+}
 
 function transformsMatch(left: ImageTransform, right: ImageTransform) {
   return (
@@ -169,7 +177,8 @@ export function useViewportSync(
     isActive && state?.path === imagePath ? state : null,
   );
   const sourcePath = source?.path;
-  const requestId = source?.requestId;
+  const empty = !imagePath || source?.phase === "failed";
+  const requestId = empty ? null : source?.requestId;
   const pending = source?.phase === "pending";
   const deferred = source?.deferred;
   const showingImage = Boolean(
@@ -182,17 +191,16 @@ export function useViewportSync(
     null,
   );
   const lastMeasuredViewportRef = useRef<RendererViewport | null>(null);
+  const lastEmptyFrameRef = useRef<PresentationFrame | null>(null);
   const viewportTransformCommitTimerRef = useRef<number | null>(null);
   const pendingViewportTransformModeRef = useRef<ImageTransformMode | null>(
     null,
   );
   const transformFrameRef = useRef<number | null>(null);
   const pendingTransformRef = useRef<ImageTransform | null>(null);
-  const lastTransformRef = useRef<ImageTransform>({
-    scale: 1,
-    offsetX: 0,
-    offsetY: 0,
-  });
+  const lastTransformRef = useRef<
+    (ImageTransform & { manual: boolean }) | null
+  >(null);
   const currentTransformRef = useRef<ImageTransform>({
     scale,
     offsetX,
@@ -232,12 +240,15 @@ export function useViewportSync(
     if (!transform || !isActiveRef.current || !showingImageRef.current) return;
     // The queued viewport sends the latest transform with its own rectangle.
     if (pendingViewportRequestRef.current) return;
-    if (transformsMatch(lastTransformRef.current, transform)) return;
+    const manual = modeRef.current === "manual";
+    const last = lastTransformRef.current;
 
-    lastTransformRef.current = transform;
+    if (last?.manual === manual && transformsMatch(last, transform)) return;
+
+    lastTransformRef.current = { ...transform, manual };
 
     api.renderer
-      .updateTransform({ ...transform, manual: modeRef.current === "manual" })
+      .updateTransform(lastTransformRef.current)
       .catch((error) => window.reportError(error));
   }, []);
 
@@ -270,26 +281,54 @@ export function useViewportSync(
         return;
 
       pendingViewportRequestRef.current = null;
-      const source = useRendererSource.getState();
+      const target = presentationTarget(imagePathRef.current);
 
       if (
-        request.path !== imagePathRef.current ||
-        source?.path !== request.path ||
-        source.requestId !== request.requestId
+        target?.path !== request.path ||
+        target.requestId !== request.requestId
+      )
+        return;
+
+      // An empty or failed canvas has no photo owner. Keep its opening on
+      // the same bounded queue, and skip size-only changes in Solid.
+      const last = lastEmptyFrameRef.current;
+
+      if (
+        request.path === null &&
+        last &&
+        ((!last.opening && !request.frame.opening) ||
+          framesMatch(last, request.frame))
       )
         return;
 
       // A resize can wait behind a previous receipt while the user zooms or
       // resets to Fit. Read the transform at dispatch, never at enqueue time.
-      const transform = currentTransformRef.current;
+      const transform = {
+        ...currentTransformRef.current,
+        manual: modeRef.current === "manual",
+      };
 
       viewportSyncInFlightRef.current = request;
-      lastTransformRef.current = transform;
-      void api.renderer
-        .resumePresentation({
-          ...request,
-          ...transform,
-          manual: modeRef.current === "manual",
+      lastEmptyFrameRef.current = null;
+      lastTransformRef.current = request.path === null ? null : transform;
+      const receipt =
+        request.path === null
+          ? api.renderer.setFrameOpening({ frame: request.frame })
+          : api.renderer.resumePresentation({ ...request, ...transform });
+
+      void receipt
+        .then((accepted) => {
+          if (viewportSyncInFlightRef.current !== request) return;
+          if (request.path === null) lastEmptyFrameRef.current = request.frame;
+          if (accepted !== false) return;
+
+          // The renderer was occupied. Retry once per frame, always with
+          // the latest layout and transform, even if resizing has stopped.
+          pendingViewportRequestRef.current ??= request;
+
+          return new Promise<void>((resolve) =>
+            window.requestAnimationFrame(() => resolve()),
+          );
         })
         .catch((error) => window.reportError(error))
         .finally(() => {
@@ -303,16 +342,11 @@ export function useViewportSync(
 
   const queueRendererViewport = useCallback(
     (viewport: RendererViewport) => {
-      const source = useRendererSource.getState();
+      const target = presentationTarget(imagePathRef.current);
 
       // The selection receipt will present the current rectangle once owned.
-      if (source?.requestId == null || source.path !== imagePathRef.current)
-        return;
-      pendingViewportRequestRef.current = {
-        ...viewport,
-        path: source.path,
-        requestId: source.requestId,
-      };
+      if (!target) return;
+      pendingViewportRequestRef.current = { ...viewport, ...target };
       flushRendererViewport();
     },
     [flushRendererViewport],
@@ -380,10 +414,8 @@ export function useViewportSync(
     }
     lastMeasuredViewportRef.current = viewport;
 
-    if (!imagePathRef.current) {
-      void api.renderer
-        .setFrameOpening({ frame: viewport.frame })
-        .catch((error) => window.reportError(error));
+    if (presentationTarget(imagePathRef.current)?.path === null) {
+      queueRendererViewport(viewport);
 
       return;
     }
@@ -436,6 +468,8 @@ export function useViewportSync(
     setIsViewportReady(false);
 
     lastMeasuredViewportRef.current = null;
+    lastEmptyFrameRef.current = null;
+    viewportSyncInFlightRef.current = null;
     pendingViewportRequestRef.current = null;
 
     if (viewportTransformCommitTimerRef.current !== null) {
@@ -458,11 +492,11 @@ export function useViewportSync(
   }, [isActive, isViewportReady, measure, imagePath, sourcePath, isScrubbing]);
 
   useEffect(() => {
-    if (!isActive || !isViewportReady || requestId == null) return;
-    const viewport = measure();
+    if (!isActive || !isViewportReady || (!empty && requestId == null)) return;
+    const viewport = lastMeasuredViewportRef.current;
 
     if (viewport) queueRendererViewport(viewport);
-  }, [isActive, isViewportReady, requestId, measure, queueRendererViewport]);
+  }, [isActive, isViewportReady, empty, requestId, queueRendererViewport]);
 
   useEffect(() => {
     const proxyPath = preview?.path ?? thumbnailPath;
@@ -509,9 +543,6 @@ export function useViewportSync(
     return () => {
       resizeObserver.disconnect();
       window.removeEventListener("resize", syncRendererViewport);
-      viewportSyncInFlightRef.current = null;
-      pendingViewportRequestRef.current = null;
-
       if (viewportTransformCommitTimerRef.current !== null) {
         commitPendingViewportTransform();
       }
@@ -533,10 +564,12 @@ export function useViewportSync(
     if (!isActive || !showingImage) return;
 
     updateRendererTransform(currentTransformRef.current);
-  }, [isActive, showingImage, updateRendererTransform]);
+  }, [isActive, mode, showingImage, updateRendererTransform]);
 
   useEffect(
     () => () => {
+      viewportSyncInFlightRef.current = null;
+      pendingViewportRequestRef.current = null;
       if (transformFrameRef.current !== null) {
         cancelAnimationFrame(transformFrameRef.current);
       }

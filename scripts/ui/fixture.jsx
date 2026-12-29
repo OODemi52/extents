@@ -3,6 +3,8 @@
 import { recoveredDraft, keepDraft } from "../../src/features/sidecar/draft";
 import capability from "../../src-tauri/capabilities/default.json";
 import { useImageStore as album } from "@/store/image-store";
+import { useImageTransformStore as transform } from "@/store/transform-store";
+import { useSettingsStore as settings } from "@/features/settings/stores/settings-store";
 import { useLayoutStore as layout } from "@/store/layout-store";
 import { useActiveSidecarStore as edits } from "@/features/sidecar/store/active-sidecar-store";
 import { flushSidecar } from "@/features/sidecar/hooks/use-save-active-sidecar";
@@ -93,6 +95,8 @@ window.ui = {
   },
   album,
   layout,
+  settings,
+  transform,
   edits,
 };
 window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };

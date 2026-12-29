@@ -208,13 +208,16 @@ pub fn resume_renderer_presentation(
     offset_x: f32,
     offset_y: f32,
     state: State<AppState>,
-) {
-    match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.resume_renderer_presentation(
-            &path, request_id, frame, manual, x, y, width, height, scale, offset_x, offset_y,
-        ),
-        Err(error) => warn!("{error}"),
-    }
+) -> Result<bool, String> {
+    // This command runs on the window thread. A resize worker may be
+    // reconfiguring Metal while a new input is uploaded. Never wait here.
+    let Some(mut manager) = RendererManager::try_lock_frame(&state.renderer_manager)? else {
+        return Ok(false);
+    };
+    manager.resume_renderer_presentation(
+        &path, request_id, frame, manual, x, y, width, height, scale, offset_x, offset_y,
+    );
+    Ok(true)
 }
 
 #[tauri::command]

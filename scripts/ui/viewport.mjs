@@ -25,6 +25,7 @@ await withEditor(async (page) => {
       )
         log.push({ cmd, ...args });
       if (cmd === "resume_renderer_presentation") {
+        if (state.busy) return false;
         state.suspended = false;
         // The native command has already run. Delay just its receipt.
         if (state.hold) {
@@ -113,6 +114,43 @@ await withEditor(async (page) => {
   await page.evaluate(() => window.ui.select(1));
   await ready("B.png");
   await resize(1280);
+  await page.evaluate(() => window.ui.transform.getState().setMode("manual"));
+  await frames();
+  const lastTransform = () =>
+    page.evaluate(() => window.viewport.log.findLast((e) => e.scale != null));
+  assert.equal((await lastTransform()).manual, true);
+  await preview.press("Control+0");
+  await frames();
+  assert.equal((await lastTransform()).manual, false);
+  await page.evaluate(() => (window.viewport.busy = true));
+  await resize(1190);
+  await resize(1220);
+  await page.evaluate(() => {
+    window.viewport.busy = false;
+    window.viewport.log.length = 0;
+  });
+  await frames();
+  await verify(0.97);
+  assert.equal(await page.evaluate(() => window.viewport.log.length), 1);
+  await resize(1280);
+  console.log("PASS equal-scale Fit and latest layout survive a busy renderer");
+
+  const materials = await page.evaluate(async () => {
+    const start = window.viewport.log.length;
+    for (const name of ["solid", "frost"]) {
+      window.ui.settings.getState().setFrameMaterial(name);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }
+    return window.viewport.log.slice(start);
+  });
+  assert.deepEqual(
+    materials.map((r) => [r.cmd, !!r.frame.opening]),
+    [
+      ["resume_renderer_presentation", false],
+      ["resume_renderer_presentation", true],
+    ],
+  );
   const rail = await page.evaluate(async () => {
     const targets = ["Adjustments", "Photo information"].map((name) =>
       document.querySelector(`button[aria-label="${name}"]`),

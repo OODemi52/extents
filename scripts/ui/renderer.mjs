@@ -32,6 +32,7 @@ await withEditor(async (page) => {
           "get_source_white_balance",
           "get_display_scope",
           "resume_renderer_presentation",
+          "set_frame_opening",
           "update_transform",
           "swap_requested_texture",
         ].includes(cmd)
@@ -88,6 +89,29 @@ await withEditor(async (page) => {
         .evaluate((e) => !!e.closest("[inert]")),
     );
   const alert = page.getByRole("alert");
+  const frames = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    });
+  const material = async (name) => {
+    await page.evaluate(
+      (name) => window.ui.settings.getState().setFrameMaterial(name),
+      name,
+    );
+    await frames();
+  };
+  const presentations = () =>
+    page.evaluate(() =>
+      window.renderer.requests
+        .slice(window.renderer.start)
+        .filter((r) =>
+          ["set_frame_opening", "resume_renderer_presentation"].includes(r.cmd),
+        ),
+    );
+  const mark = () =>
+    page.evaluate(() => {
+      window.renderer.start = window.renderer.requests.length;
+    });
 
   await hold("preview", "B.png");
   await select(1);
@@ -117,6 +141,25 @@ await withEditor(async (page) => {
   await blocked();
   await page.getByText("Photo unavailable", { exact: true }).waitFor();
   assert.deepEqual(await fullPhotoRequests(), []);
+  await frames();
+  await mark();
+  await material("solid");
+  await material("frost");
+  const adjustments = page.getByRole("button", {
+    name: "Adjustments",
+    exact: true,
+  });
+  await adjustments.click();
+  await frames();
+  const failed = await presentations();
+  assert.ok(failed.every((r) => r.cmd === "set_frame_opening"));
+  assert.equal(failed[0].frame.opening, null);
+  assert.ok(
+    failed[1].frame.opening.rect[2] < failed.at(-1).frame.opening.rect[2],
+  );
+  await adjustments.click();
+  await frames();
+  await blocked();
   await page.getByRole("button", { name: "Retry photo" }).click();
   await ready("B.png");
   assert.equal(await alert.count(), 0);
@@ -224,5 +267,33 @@ await withEditor(async (page) => {
   );
   console.log(
     "PASS Inspector navigation settles after the originating view unmounts",
+  );
+
+  await page.evaluate(() => window.ui.album.getState().setFiles([]));
+  await frames();
+  await mark();
+  await hold("opening", undefined, "set_frame_opening");
+  for (let i = 1; i <= 18; i++) {
+    await page.setViewportSize({ width: 1440 - 2 * i, height: 930 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  await waiting("opening");
+  assert.equal((await presentations()).length, 1);
+  await release("opening");
+  await frames();
+  assert.deepEqual(
+    (await presentations()).map((r) => r.frame.surface[0]),
+    [1438, 1404],
+  );
+  await mark();
+  await material("solid");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await frames();
+  assert.deepEqual(
+    (await presentations()).map((r) => r.frame.opening),
+    [null],
+  );
+  console.log(
+    "PASS failed and empty canvas follow the latest opening without resuming a photo",
   );
 });

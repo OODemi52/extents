@@ -148,7 +148,7 @@ export interface CommandReturn {
   delete_all_inspection_checkpoints: void;
   set_render_state: void;
   suspend_renderer_presentation: void;
-  resume_renderer_presentation: void;
+  resume_renderer_presentation: boolean;
   clear_renderer: void;
   set_ratings: void;
   set_flags: void;
