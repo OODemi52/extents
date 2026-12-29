@@ -253,18 +253,22 @@ export const VirtualGrid = memo(
           itemCountRef.current > 0
         ) {
           const selected = selectedIndexRef.current;
-          const top = previousViewport.scrollTop;
+          // The browser may have scrolled for a key press or wheel event
+          // after the last React commit, before the queued scroll frame.
+          const top = scrollTop;
           const rowTop = (index: number, layout: GridGeometry) =>
             Math.floor(index / layout.columns) * layout.rowStride;
           const selectedTop = rowTop(selected, previousGeometry);
 
           // Keep a visible selection in view as rows wrap. If the user scrolled
           // away from it, anchor the first visible row at its previous offset.
+          // On expansion the browser can already have clamped scrollTop to
+          // the bottom of the taller viewport, still with the old columns.
           const keepSelection =
             selected >= 0 &&
             selectedTop >= top &&
             selectedTop + previousGeometry.cellSize <=
-              top + previousViewport.height;
+              top + Math.max(previousViewport.height, height);
           const anchor = keepSelection
             ? selected
             : Math.floor(top / previousGeometry.rowStride) *
@@ -467,23 +471,20 @@ export const VirtualGrid = memo(
               currentAnimation?.effect?.getComputedTiming().progress != null
                 ? new DOMMatrixReadOnly(window.getComputedStyle(item).transform)
                 : null;
-            // A pixel offset from the interrupted, wider row can put the
-            // first or last column outside the newly available width.
+            // Keep the animated offset relative to the row, just like left.
+            // A second resize can narrow the same columns mid-animation.
+            const span = Math.max(1, layoutWidth - geometry.rowStride);
             const fromX = Math.max(
               0,
-              Math.min(
-                previousPosition.x + (current?.m41 ?? 0),
-                layoutWidth - geometry.cellSize,
-              ),
+              Math.min(previousPosition.x + (current?.m41 ?? 0), span),
             );
-            const fromTransform = getItemTransform(
-              fromX - nextPosition.x,
-              (current?.m42 ?? previousPosition.y) + scrollDelta,
-            );
+            const dx = (fromX - nextPosition.x) / span;
+            const x = `calc(${dx * 100}cqw - ${dx * geometry.rowStride}px)`;
+            const y = (current?.m42 ?? previousPosition.y) + scrollDelta;
 
             return {
               currentAnimation,
-              fromTransform,
+              fromTransform: `translate3d(${x}, ${y}px, 0)`,
               item,
               path,
               toTransform: getItemTransform(0, nextPosition.y),
@@ -636,6 +637,7 @@ export const VirtualGrid = memo(
       <div
         ref={surfaceRef}
         style={{
+          containerType: "inline-size",
           height: active ? `${geometry.totalHeight}px` : 0,
           position: "relative",
           width: "100%",

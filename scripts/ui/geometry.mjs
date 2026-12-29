@@ -112,6 +112,33 @@ await withEditor(async (page) => {
   await button("Grid view").click();
   await grid.press("Home");
   await visible(grid, "A.png");
+  // Resize from the real scroll event, before its queued React frame runs.
+  // The scrollport loses 256 px (six columns to four) in the same turn.
+  for (const input of ["End", "Home", "scroll"]) {
+    await grid.evaluate((el) => {
+      el.addEventListener(
+        "scroll",
+        () => {
+          el.style.width = el.clientWidth - 256 + "px";
+          window.dispatchEvent(new Event("resize"));
+        },
+        { once: true },
+      );
+    });
+    if (input === "scroll") await grid.evaluate((el) => (el.scrollTop = 4000));
+    else await grid.press(input);
+    await frames();
+    assert.equal(await grid.evaluate((el) => el.clientWidth), 688);
+    if (input === "scroll") {
+      // Item 162 is in row 27 at six columns and row 40 at four.
+      assert.equal(await grid.evaluate((el) => el.scrollTop), 4000 + 13 * 148);
+    } else await visible(grid, input === "End" ? "C.png" : "A.png");
+    await grid.evaluate((el) => (el.style.width = ""));
+    await frames();
+  }
+  console.log(
+    "PASS End, Home and wheel scroll survive resize before scroll rAF",
+  );
   await grid.press("End");
   await visible(grid, "C.png");
   await resize(900, 600);
@@ -153,7 +180,37 @@ await withEditor(async (page) => {
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await frames();
+  // With 498 photos End moves from the first column to the last. Narrow
+  // again with six columns while the horizontal reflow is still active.
+  await page.evaluate(() => {
+    const { files, setFiles } = window.ui.album.getState();
+    window.restoreFiles = () => setFiles(files);
+    setFiles([...files.slice(0, 497), files.at(-1)]);
+  });
+  await resize(1440, 800);
+  await grid.press("End");
+  await visible(grid, "C.png");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await frames();
+  await resize(1384, 800);
+  await grid.evaluate((el) => {
+    const option = document.getElementById(
+      el.getAttribute("aria-activedescendant"),
+    );
+    const animation = option.parentElement.getAnimations()[0];
+    animation.pause();
+    animation.currentTime = 0;
+  });
+  await resize(1240, 800);
+  await visible(grid, "C.png");
+  await grid.evaluate((el) => {
+    el.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+    window.restoreFiles();
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await resize(1440, 930);
+  await grid.press("End");
+  await visible(grid, "C.png");
   console.log("PASS interrupted grid reflow keeps the active row on screen");
   await scrollAway(grid, "scrollTop", 128);
   const anchor = await grid.evaluate((el) => {
