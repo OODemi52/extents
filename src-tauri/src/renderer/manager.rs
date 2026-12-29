@@ -70,10 +70,10 @@ impl RendererManager {
         handle: RendererManagerHandle,
         path: String,
         preview_path: Option<String>,
-        viewport_x: u32,
-        viewport_y: u32,
-        viewport_width: u32,
-        viewport_height: u32,
+        viewport_x: f32,
+        viewport_y: f32,
+        viewport_width: f32,
+        viewport_height: f32,
         defer_full_image_load: bool,
     ) -> Result<u64, String> {
         let preview_label = preview_path.as_deref().unwrap_or("<none>");
@@ -84,12 +84,7 @@ impl RendererManager {
                 return Err("Renderer not initialized".to_string());
             };
 
-            renderer.update_proxy_viewport(
-                viewport_x as f32,
-                viewport_y as f32,
-                viewport_width as f32,
-                viewport_height as f32,
-            );
+            renderer.update_proxy_viewport(viewport_x, viewport_y, viewport_width, viewport_height);
 
             let request_id = renderer.begin_image_request();
             info!(
@@ -162,6 +157,7 @@ impl RendererManager {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.update_proxy_viewport(x, y, width, height);
             renderer.update_vertices();
+            renderer.render();
         }
     }
 
@@ -199,6 +195,35 @@ impl RendererManager {
     pub fn set_render_state(&mut self, render_state: RenderState) {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_render_state(render_state);
+        }
+    }
+
+    /// Hides the live image from the window while retaining all renderer resources.
+    pub fn suspend_renderer_presentation(&mut self) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            if renderer.set_presentation_suspended(true) {
+                renderer.render();
+            }
+        }
+    }
+
+    /// Restores presentation after atomically applying the active viewport state.
+    pub fn resume_renderer_presentation(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.update_proxy_viewport(x, y, width, height);
+            renderer.update_vertices();
+            renderer.update_transform(scale, offset_x, offset_y);
+            renderer.set_presentation_suspended(false);
+            renderer.render();
         }
     }
 

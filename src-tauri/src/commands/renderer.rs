@@ -23,10 +23,10 @@ pub fn resize_surface(width: u32, height: u32, state: State<AppState>) {
 pub fn load_image(
     path: String,
     preview_path: Option<String>,
-    viewport_x: u32,
-    viewport_y: u32,
-    viewport_width: u32,
-    viewport_height: u32,
+    viewport_x: f32,
+    viewport_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
     defer_full_image_load: Option<bool>,
     state: State<AppState>,
 ) -> Result<u64, String> {
@@ -125,6 +125,33 @@ pub fn set_render_state(state_str: String, state: State<AppState>) {
 
     match RendererManager::lock(&state.renderer_manager) {
         Ok(mut manager) => manager.set_render_state(render_state),
+        Err(error) => warn!("{error}"),
+    }
+}
+
+#[tauri::command]
+pub fn suspend_renderer_presentation(state: State<AppState>) {
+    match RendererManager::lock(&state.renderer_manager) {
+        Ok(mut manager) => manager.suspend_renderer_presentation(),
+        Err(error) => warn!("{error}"),
+    }
+}
+
+#[tauri::command]
+pub fn resume_renderer_presentation(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    scale: f32,
+    offset_x: f32,
+    offset_y: f32,
+    state: State<AppState>,
+) {
+    match RendererManager::lock(&state.renderer_manager) {
+        Ok(mut manager) => {
+            manager.resume_renderer_presentation(x, y, width, height, scale, offset_x, offset_y)
+        }
         Err(error) => warn!("{error}"),
     }
 }
