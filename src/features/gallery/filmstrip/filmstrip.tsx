@@ -1,4 +1,8 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import {
   memo,
   useRef,
@@ -8,6 +12,7 @@ import {
   useLayoutEffect,
 } from "react";
 
+import { includeActiveOption } from "../active-option";
 import { usePrefetchThumbnails } from "../hooks/use-thumbnails";
 import { useScrubbing } from "../hooks/use-scrubbing";
 
@@ -68,7 +73,14 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
 
   const filteredPaths = getFilteredImagePaths(filteredFiles);
 
+  const rangeExtractor = useCallback(
+    (range: Range) =>
+      includeActiveOption(defaultRangeExtractor(range), activeFilteredIndex),
+    [activeFilteredIndex],
+  );
+
   const virtualizer = useVirtualizer({
+    rangeExtractor,
     horizontal: true,
     count: filteredFiles.length,
     getScrollElement: () => filmstripRef.current,
@@ -130,23 +142,25 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
   useEffect(() => {
     if (filteredFiles.length === 0) return;
 
-    const visibleItems = virtualizer.getVirtualItems();
+    const { range } = virtualizer;
 
-    if (!visibleItems.length) return;
+    if (!range) return;
 
-    const visibleIndices = new Set(visibleItems.map((item) => item.index));
-    const minIndex = Math.min(...visibleIndices);
-    const maxIndex = Math.max(...visibleIndices);
-    const startIndex = Math.max(0, minIndex - PREFETCH_ITEM_BUFFER);
+    // An offscreen active option must not extend the prefetch window.
+    const mounted = new Set(
+      virtualizer.getVirtualItems().map((item) => item.index),
+    );
+    const buffer = PREFETCH_ITEM_BUFFER + virtualizer.options.overscan;
+    const startIndex = Math.max(0, range.startIndex - buffer);
     const endIndex = Math.min(
       filteredFiles.length - 1,
-      maxIndex + PREFETCH_ITEM_BUFFER,
+      range.endIndex + buffer,
     );
 
     const offScreenPaths: string[] = [];
 
     for (let index = startIndex; index <= endIndex; index += 1) {
-      if (visibleIndices.has(index)) {
+      if (mounted.has(index)) {
         continue;
       }
 
@@ -227,6 +241,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
                 index={virtualItem.index}
                 isActive={file.path === selectedPath}
                 isSelected={selectedPaths.has(file.path)}
+                itemCount={filteredFiles.length}
                 size={itemSize}
                 onSelect={(selectionMode) => {
                   handleSelectImageByPath(file.path, selectionMode);

@@ -13,6 +13,8 @@ import {
   useState,
 } from "react";
 
+import { includeActiveOption } from "../active-option";
+
 import { GridItem } from "./grid-item";
 
 import { useWorkspaceWidthTransitionSubscription } from "@/components/ui/workspace-width-transition";
@@ -395,11 +397,13 @@ export const VirtualGrid = memo(
     const renderedIndices = useMemo(() => {
       if (!active || geometry.width < 1 || endIndex < startIndex) return [];
 
-      return Array.from(
+      const indices = Array.from(
         { length: endIndex - startIndex + 1 },
         (_, offset) => startIndex + offset,
       );
-    }, [active, endIndex, geometry.width, startIndex]);
+
+      return includeActiveOption(indices, selectedIndex);
+    }, [active, endIndex, geometry.width, selectedIndex, startIndex]);
 
     useLayoutEffect(() => {
       if (!active) {
@@ -652,6 +656,7 @@ export const VirtualGrid = memo(
                 index={index}
                 isActive={index === selectedIndex}
                 isSelected={selectedPaths.has(file.path)}
+                itemCount={files.length}
                 showFileExtensionInGrid={showFileExtensionInGrid}
                 showFileNameInGrid={showFileNameInGrid}
                 onSelect={onSelect}

@@ -11,6 +11,7 @@ import { FileMetadata } from "@/types/image";
 interface FilmstripItemProps {
   file: FileMetadata;
   index: number;
+  itemCount: number;
   isActive: boolean;
   isSelected: boolean;
   size: number;
@@ -19,7 +20,10 @@ interface FilmstripItemProps {
 }
 
 export const FilmstripItem = forwardRef<HTMLDivElement, FilmstripItemProps>(
-  ({ file, index, isActive, isSelected, size, density, onSelect }, ref) => {
+  (
+    { file, index, itemCount, isActive, isSelected, size, density, onSelect },
+    ref,
+  ) => {
     const [isHovering, setIsHovering] = useState(false);
     const showMeta = density !== "thumb";
     const showRating = density === "rating" || density === "full";
@@ -40,7 +44,9 @@ export const FilmstripItem = forwardRef<HTMLDivElement, FilmstripItemProps>(
       <Card
         ref={ref}
         aria-label={file.fileName}
+        aria-posinset={index + 1}
         aria-selected={isSelected}
+        aria-setsize={itemCount}
         className="group relative h-full w-full !gap-0 rounded-none bg-transparent !p-0 shadow-none outline-none"
         id={`filmstrip-option-${index}`}
         role="option"

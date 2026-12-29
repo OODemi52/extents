@@ -12,6 +12,7 @@ import { useFlagStore } from "@/features/annotate/flagging/store/use-flagging-st
 interface GridItemProps {
   file: FileMetadata;
   index: number;
+  itemCount: number;
   isActive: boolean;
   isSelected: boolean;
   showFileNameInGrid: boolean;
@@ -29,6 +30,7 @@ export const GridItem = memo(
     {
       file,
       index,
+      itemCount,
       isActive,
       isSelected,
       showFileNameInGrid,
@@ -72,7 +74,9 @@ export const GridItem = memo(
         key={file.path}
         ref={ref}
         aria-label={file.fileName}
+        aria-posinset={index + 1}
         aria-selected={isSelected}
+        aria-setsize={itemCount}
         className={`group relative m-1 h-full w-full !gap-0 overflow-hidden rounded-[16px] border border-zinc-700/50 bg-[rgba(30,30,30,0.99)] !p-0 shadow-[inset_2px_4px_16px_rgba(248,248,248,0.045)] outline-none hover:bg-[rgba(45,45,47,0.99)] ${
           isSelected ? "ring-2 ring-blue-500" : ""
         }`}

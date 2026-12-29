@@ -19,6 +19,27 @@ await withEditor(async (page) => {
           ),
         ),
     );
+  const scrollAway = async (list, axis, limit) => {
+    await list.evaluate((el, axis) => (el[axis] = 4000), axis);
+    await frames();
+    const result = await list.evaluate((el, axis) => {
+      const active = document.getElementById(
+        el.getAttribute("aria-activedescendant"),
+      );
+      return {
+        scroll: el[axis],
+        mounted: el.querySelectorAll('[role="option"]').length,
+        path: active?.getAttribute("aria-label"),
+        position: active?.getAttribute("aria-posinset"),
+        total: active?.getAttribute("aria-setsize"),
+      };
+    }, axis);
+    assert.equal(result.scroll, 4000);
+    assert.ok(result.mounted < limit);
+    assert.equal(result.path, "C.png");
+    assert.equal(result.position, "512");
+    assert.equal(result.total, "512");
+  };
   const visible = async (list, path) => {
     await list
       .getByRole("option", { name: path, exact: true, selected: true })
@@ -75,8 +96,7 @@ await withEditor(async (page) => {
   await visible(grid, "C.png");
   await resize(1440, 930);
   await visible(grid, "C.png");
-  await grid.evaluate((el) => (el.scrollTop = 4000));
-  await frames();
+  await scrollAway(grid, "scrollTop", 128);
   const anchor = await grid.evaluate((el) => {
     const bounds = el.getBoundingClientRect();
     return [...el.querySelectorAll('[role="option"]')]
@@ -103,6 +123,7 @@ await withEditor(async (page) => {
 
   await button("Detail view").click();
   const end = await visible(strip, "C.png");
+  await scrollAway(strip, "scrollLeft", 32);
   await resize(1280, 800);
   await visible(strip, "C.png");
   await resize(900, 600);
@@ -127,6 +148,16 @@ await withEditor(async (page) => {
     "PASS filmstrip edges and visible selection through window and thumbnail size changes",
   );
 
+  const search = page.getByLabel("Search photos");
+  await search.fill("B.png");
+  await visible(strip, "B.png");
+  const only = strip.getByRole("option", { name: "B.png", exact: true });
+  assert.equal(await only.getAttribute("aria-posinset"), "1");
+  assert.equal(await only.getAttribute("aria-setsize"), "1");
+  await search.fill("");
+  console.log(
+    "PASS virtualized lists retain the active option and report filtered position",
+  );
   await button("Show filters").click();
   await frames();
   const hits = await page.evaluate(() => {
