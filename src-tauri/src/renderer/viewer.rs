@@ -141,6 +141,24 @@ impl Viewer {
         })
     }
 
+    /// The placement is staged before the draw recomputes the fitted quad.
+    /// A neutral pick must never combine the new viewport with the old fit.
+    pub(super) fn pick_pixel(
+        &self,
+        x: f32,
+        y: f32,
+        surface: [u32; 2],
+        image: [u32; 2],
+        presentation_pending: bool,
+    ) -> anyhow::Result<[u32; 2]> {
+        anyhow::ensure!(
+            !presentation_pending,
+            "The photo is moving. Pick a neutral point again when it stops."
+        );
+        self.source_pixel_at(x, y, surface, image)
+            .ok_or_else(|| anyhow::anyhow!("Choose a point inside the photo."))
+    }
+
     /// Inverts the displayed quad in physical window pixels. Uploaded textures already
     /// include the source crop and orientation, so these indices address the shown image.
     pub(super) fn source_pixel_at(
@@ -179,6 +197,25 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_pick_retries_while_the_panel_draw_is_pending() {
+        let mut viewer = Viewer::new(1280, 800);
+        let pick = |viewer: &Viewer, pending| {
+            viewer.pick_pixel(860.0, 350.0, [1280, 800], [2000, 1000], pending)
+        };
+        viewer.update_viewport(Viewport::new(280, 56, 700, 588));
+        viewer.update_image_quad_scale(1.0, 0.8);
+        viewer.update_user_transform(0.97, 0.0, 0.0);
+        viewer.update_fit_scale(1280, 800);
+        assert_eq!(pick(&viewer, false).unwrap(), [1677, 500]);
+
+        // Stage closing Adjustments and hold the draw until after the click.
+        viewer.update_viewport(Viewport::new(280, 56, 944, 588));
+        assert!(pick(&viewer, true).is_err());
+        viewer.update_fit_scale(1280, 800);
+        assert_eq!(pick(&viewer, false).unwrap(), [1235, 500]);
+    }
 
     #[test]
     fn picker_inverts_fit_zoom_pan_and_excludes_letterbox_and_panels() {

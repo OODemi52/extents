@@ -287,9 +287,9 @@ impl Renderer {
             self.processing_graph.output_width(),
             self.processing_graph.output_height(),
         ];
-        let Some([sx, sy]) = self.viewer.source_pixel_at(x, y, surface, dimensions) else {
-            anyhow::bail!("Choose a point inside the photo.");
-        };
+        let [sx, sy] =
+            self.viewer
+                .pick_pixel(x, y, surface, dimensions, self.presentation_pending)?;
         self.processing_graph
             .pick_white_balance(&self.gpu.device, &self.gpu.queue, sx, sy)
     }
