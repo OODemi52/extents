@@ -221,6 +221,11 @@ impl Renderer {
         self.source_recipe.selected(path)
     }
 
+    pub(super) fn cold_development(&self, input: &Input) -> Option<Box<dyn FnOnce() + Send>> {
+        self.processing_graph
+            .cold_development(&self.gpu.device, input.development_source())
+    }
+
     pub(super) fn cold_scope(
         &self,
         kind: Option<DisplayScopeKind>,

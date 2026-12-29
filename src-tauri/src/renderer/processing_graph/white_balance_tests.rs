@@ -49,6 +49,37 @@ fn gray_wedge(raw: bool) -> Input {
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
+fn preparing_raw_does_not_replace_the_preview_or_change_developed_pixels() {
+    let gpu = GpuContext::new().expect("initialize GPU");
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let preview = gray_wedge(false);
+    let raw = gray_wedge(true);
+    let mut graph = ImageProcessingGraph::new(device, queue);
+    let read = |graph: &ImageProcessingGraph| tonal_tests::read_working(&gpu, graph).unwrap();
+    graph.set_input(device, queue, &preview, ProcessVersion::V1);
+    let raster = read(&graph);
+    let prepare = graph
+        .cold_development(device, raw.development_source())
+        .unwrap();
+    std::thread::spawn(prepare).join().unwrap();
+    assert_eq!(read(&graph), raster);
+
+    let mut cold = ImageProcessingGraph::new(device, queue);
+    cold.set_input(device, queue, &raw, ProcessVersion::V1);
+    let expected = read(&cold);
+    for _ in 0..2 {
+        assert!(graph
+            .cold_development(device, raw.development_source())
+            .is_none());
+        graph.set_input(device, queue, &raw, ProcessVersion::V1);
+        assert_eq!(read(&graph), expected);
+        graph.set_input(device, queue, &preview, ProcessVersion::V1);
+        assert_eq!(read(&graph), raster);
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
 fn temperature_and_tint_have_consistent_directions_and_respect_recovery_and_alpha() {
     let gpu = GpuContext::new().expect("initialize GPU");
     for raw in [true, false] {

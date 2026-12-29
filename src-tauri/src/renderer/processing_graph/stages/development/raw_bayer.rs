@@ -1,4 +1,4 @@
-use super::super::compute::{ImageComputeStage, ImageComputeStageLabels};
+use super::super::compute::{ImageComputePipeline, ImageComputeStage, ImageComputeStageLabels};
 use crate::renderer::texture::{ImageTexture, IMAGE_TEXTURE_FORMAT};
 
 const NORMALIZE_SHADER_SOURCE: &str = concat!(
@@ -46,6 +46,37 @@ const CAMERA_TO_WORKING_LABELS: ImageComputeStageLabels = ImageComputeStageLabel
     pass: "RAW Camera To Working Stage Pass",
 };
 
+pub(super) struct RawBayerPipelines {
+    normalize: ImageComputePipeline,
+    demosaic: ImageComputePipeline,
+    camera_to_working: ImageComputePipeline,
+}
+
+impl RawBayerPipelines {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let compile = |labels, source, format| {
+            ImageComputePipeline::new(device, labels, source, format, false, "cs_main")
+        };
+        Self {
+            normalize: compile(
+                NORMALIZE_LABELS,
+                NORMALIZE_SHADER_SOURCE,
+                wgpu::TextureFormat::Rg32Float,
+            ),
+            demosaic: compile(
+                DEMOSAIC_LABELS,
+                DEMOSAIC_SHADER_SOURCE,
+                IMAGE_TEXTURE_FORMAT,
+            ),
+            camera_to_working: compile(
+                CAMERA_TO_WORKING_LABELS,
+                CAMERA_TO_WORKING_SHADER_SOURCE,
+                IMAGE_TEXTURE_FORMAT,
+            ),
+        }
+    }
+}
+
 /// Develops one-plane 2x2 Bayer input. Current processing carries sensor
 /// clipping confidence through demosaic into white-balanced camera RGB, where
 /// saturated channels are reconstructed before the working-space transform.
@@ -66,44 +97,33 @@ impl RawBayerDevelopmentStage {
     pub(super) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        pipelines: &RawBayerPipelines,
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         development_parameters_binding: wgpu::BindingResource<'_>,
     ) -> Self {
         let normalized_bayer_texture = ImageTexture::new_raw_normalized_bayer_output(device, queue);
         let camera_rgb_texture = ImageTexture::new_raw_camera_rgb_output(device, queue);
-        let normalize_stage = ImageComputeStage::new(
+        let normalize_stage = pipelines.normalize.bind(
             device,
-            NORMALIZE_LABELS,
-            NORMALIZE_SHADER_SOURCE,
             source_view,
             normalized_bayer_texture.view(),
             development_parameters_binding.clone(),
-            wgpu::TextureFormat::Rg32Float,
             None,
-            "cs_main",
         );
-        let demosaic_stage = ImageComputeStage::new(
+        let demosaic_stage = pipelines.demosaic.bind(
             device,
-            DEMOSAIC_LABELS,
-            DEMOSAIC_SHADER_SOURCE,
             normalized_bayer_texture.view(),
             camera_rgb_texture.view(),
             development_parameters_binding.clone(),
-            IMAGE_TEXTURE_FORMAT,
             None,
-            "cs_main",
         );
-        let camera_to_working_stage = ImageComputeStage::new(
+        let camera_to_working_stage = pipelines.camera_to_working.bind(
             device,
-            CAMERA_TO_WORKING_LABELS,
-            CAMERA_TO_WORKING_SHADER_SOURCE,
             camera_rgb_texture.view(),
             output_view,
             development_parameters_binding,
-            IMAGE_TEXTURE_FORMAT,
             None,
-            "cs_main",
         );
 
         Self {

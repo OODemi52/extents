@@ -1,4 +1,4 @@
-use super::super::compute::{ImageComputeStage, ImageComputeStageLabels};
+use super::super::compute::{ImageComputePipeline, ImageComputeStage, ImageComputeStageLabels};
 use crate::renderer::texture::IMAGE_TEXTURE_FORMAT;
 
 const SHADER_SOURCE: &str = concat!(
@@ -22,23 +22,31 @@ pub(in crate::renderer::processing_graph) struct RasterDevelopmentStage {
 }
 
 impl RasterDevelopmentStage {
+    pub(super) fn compile(device: &wgpu::Device) -> ImageComputePipeline {
+        ImageComputePipeline::new(
+            device,
+            LABELS,
+            SHADER_SOURCE,
+            IMAGE_TEXTURE_FORMAT,
+            false,
+            "cs_main",
+        )
+    }
+
     /// Creates the raster development stage and binds its graph resources.
     pub(super) fn new(
         device: &wgpu::Device,
+        pipeline: &ImageComputePipeline,
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         development_parameters_binding: wgpu::BindingResource<'_>,
     ) -> Self {
-        let stage = ImageComputeStage::new(
+        let stage = pipeline.bind(
             device,
-            LABELS,
-            SHADER_SOURCE,
             source_view,
             output_view,
             development_parameters_binding,
-            IMAGE_TEXTURE_FORMAT,
             None,
-            "cs_main",
         );
 
         Self { stage }

@@ -12,15 +12,71 @@ pub(in crate::renderer::processing_graph::stages) struct ImageComputeStageLabels
     pub(in crate::renderer::processing_graph::stages) pass: &'static str,
 }
 
-/// Shared GPU plumbing for an image compute stage.
-///
-/// Reads a source texture, optionally an auxiliary guide, writes one output
-/// texture, and consumes one uniform buffer. Entry points can share a shader.
-pub(in crate::renderer::processing_graph::stages) struct ImageComputeStage {
+/// Compiled code and layout only. A cached pipeline must not retain any
+/// bindings to a previously selected photo or its full-size intermediates.
+#[derive(Clone)]
+pub(in crate::renderer::processing_graph::stages) struct ImageComputePipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
-    bind_group: wgpu::BindGroup,
     labels: ImageComputeStageLabels,
+}
+
+impl ImageComputePipeline {
+    pub(in crate::renderer::processing_graph::stages) fn new(
+        device: &wgpu::Device,
+        labels: ImageComputeStageLabels,
+        shader_source: &'static str,
+        storage_format: wgpu::TextureFormat,
+        has_auxiliary: bool,
+        entry_point: &'static str,
+    ) -> Self {
+        let bind_group_layout = create_bind_group_layout(
+            device,
+            labels.bind_group_layout,
+            storage_format,
+            has_auxiliary,
+        );
+        let pipeline = create_pipeline(
+            device,
+            &bind_group_layout,
+            labels,
+            shader_source,
+            entry_point,
+        );
+        Self {
+            pipeline,
+            bind_group_layout,
+            labels,
+        }
+    }
+
+    pub(in crate::renderer::processing_graph::stages) fn bind(
+        &self,
+        device: &wgpu::Device,
+        source_view: &wgpu::TextureView,
+        output_view: &wgpu::TextureView,
+        parameters_binding: wgpu::BindingResource<'_>,
+        auxiliary_view: Option<&wgpu::TextureView>,
+    ) -> ImageComputeStage {
+        let bind_group = create_bind_group(
+            device,
+            &self.bind_group_layout,
+            self.labels.bind_group,
+            source_view,
+            output_view,
+            parameters_binding,
+            auxiliary_view,
+        );
+        ImageComputeStage {
+            code: self.clone(),
+            bind_group,
+        }
+    }
+}
+
+pub(in crate::renderer::processing_graph::stages) struct ImageComputeStage {
+    code: ImageComputePipeline,
+    bind_group: wgpu::BindGroup,
 }
 
 impl ImageComputeStage {
@@ -36,35 +92,21 @@ impl ImageComputeStage {
         auxiliary_view: Option<&wgpu::TextureView>,
         entry_point: &'static str,
     ) -> Self {
-        let bind_group_layout = create_bind_group_layout(
+        ImageComputePipeline::new(
             device,
-            labels.bind_group_layout,
-            storage_format,
-            auxiliary_view.is_some(),
-        );
-        let pipeline = create_pipeline(
-            device,
-            &bind_group_layout,
             labels,
             shader_source,
+            storage_format,
+            auxiliary_view.is_some(),
             entry_point,
-        );
-        let bind_group = create_bind_group(
+        )
+        .bind(
             device,
-            &bind_group_layout,
-            labels.bind_group,
             source_view,
             output_view,
             parameters_binding,
             auxiliary_view,
-        );
-
-        Self {
-            pipeline,
-            bind_group_layout,
-            bind_group,
-            labels,
-        }
+        )
     }
 
     /// Rebinds graph resources after textures are replaced or resized.
@@ -78,8 +120,8 @@ impl ImageComputeStage {
     ) {
         self.bind_group = create_bind_group(
             device,
-            &self.bind_group_layout,
-            self.labels.bind_group,
+            &self.code.bind_group_layout,
+            self.code.labels.bind_group,
             source_view,
             output_view,
             parameters_binding,
@@ -99,16 +141,16 @@ impl ImageComputeStage {
         let workgroup_count_y = height.div_ceil(WORKGROUP_SIZE);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some(self.labels.encoder),
+            label: Some(self.code.labels.encoder),
         });
 
         {
             let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(self.labels.pass),
+                label: Some(self.code.labels.pass),
                 timestamp_writes: None,
             });
 
-            compute_pass.set_pipeline(&self.pipeline);
+            compute_pass.set_pipeline(&self.code.pipeline);
             compute_pass.set_bind_group(0, &self.bind_group, &[]);
             compute_pass.dispatch_workgroups(workgroup_count_x, workgroup_count_y, 1);
         }

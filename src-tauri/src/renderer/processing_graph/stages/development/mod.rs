@@ -1,10 +1,38 @@
 mod raster;
 mod raw_bayer;
 
+use super::compute::ImageComputePipeline;
 use crate::core::image::source::RasterEncoding;
 use crate::renderer::input::DevelopmentSource;
 use raster::RasterDevelopmentStage;
-use raw_bayer::RawBayerDevelopmentStage;
+use raw_bayer::{RawBayerDevelopmentStage, RawBayerPipelines};
+use std::sync::OnceLock;
+
+pub(in crate::renderer::processing_graph) struct DevelopmentPipelines {
+    raster: ImageComputePipeline,
+    raw: OnceLock<RawBayerPipelines>,
+}
+
+impl DevelopmentPipelines {
+    pub(in crate::renderer::processing_graph) fn new(device: &wgpu::Device) -> Self {
+        Self {
+            raster: RasterDevelopmentStage::compile(device),
+            raw: OnceLock::new(),
+        }
+    }
+
+    pub(in crate::renderer::processing_graph) fn needs_raw(&self) -> bool {
+        self.raw.get().is_none()
+    }
+
+    pub(in crate::renderer::processing_graph) fn prepare_raw(&self, device: &wgpu::Device) {
+        self.raw(device);
+    }
+
+    fn raw(&self, device: &wgpu::Device) -> &RawBayerPipelines {
+        self.raw.get_or_init(|| RawBayerPipelines::new(device))
+    }
+}
 
 /// Source-specific development pipeline for uploaded renderer input.
 ///
@@ -28,6 +56,7 @@ impl DevelopmentStage {
     pub(in crate::renderer::processing_graph) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        pipelines: &DevelopmentPipelines,
         development_source: DevelopmentSource,
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
@@ -37,6 +66,7 @@ impl DevelopmentStage {
             DevelopmentSource::Raster(encoding) => Self::Raster(
                 RasterDevelopmentStage::new(
                     device,
+                    &pipelines.raster,
                     source_view,
                     output_view,
                     development_parameters_binding,
@@ -46,6 +76,7 @@ impl DevelopmentStage {
             DevelopmentSource::RawBayer2x2 => Self::RawBayer(RawBayerDevelopmentStage::new(
                 device,
                 queue,
+                pipelines.raw(device),
                 source_view,
                 output_view,
                 development_parameters_binding,
@@ -66,6 +97,7 @@ impl DevelopmentStage {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        pipelines: &DevelopmentPipelines,
         development_source: DevelopmentSource,
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
@@ -83,6 +115,7 @@ impl DevelopmentStage {
             *self = Self::new(
                 device,
                 queue,
+                pipelines,
                 development_source,
                 source_view,
                 output_view,

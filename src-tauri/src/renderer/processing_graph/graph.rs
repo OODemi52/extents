@@ -18,7 +18,9 @@ use super::parameters::{
     AdjustmentParameters, AdjustmentParametersBuffer, DevelopmentParameters,
     DevelopmentParametersBuffer, OutputTransformParameters, OutputTransformParametersBuffer,
 };
-use super::stages::{AdjustmentStage, DevelopmentStage, OutputTransformStage, TonalGuidance};
+use super::stages::{
+    AdjustmentStage, DevelopmentPipelines, DevelopmentStage, OutputTransformStage, TonalGuidance,
+};
 use crate::core::editing::{EditRecipe, ProcessVersion};
 use crate::renderer::input::{DevelopmentSource, Input, OutputTransformSettings};
 use crate::renderer::inspection::DisplayScopeKind;
@@ -40,6 +42,7 @@ pub(in crate::renderer) struct ImageProcessingGraph {
     development_parameters_buffer: DevelopmentParametersBuffer,
     adjustment_parameters_buffer: AdjustmentParametersBuffer,
     output_transform_parameters_buffer: OutputTransformParametersBuffer,
+    development_pipelines: Arc<DevelopmentPipelines>,
     development_stage: DevelopmentStage,
     adjustment_stage: AdjustmentStage,
     output_transform_stage: OutputTransformStage,
@@ -63,9 +66,11 @@ impl ImageProcessingGraph {
         let development_parameters_buffer = DevelopmentParametersBuffer::new(device);
         let adjustment_parameters_buffer = AdjustmentParametersBuffer::new(device);
         let output_transform_parameters_buffer = OutputTransformParametersBuffer::new(device);
+        let development_pipelines = Arc::new(DevelopmentPipelines::new(device));
         let development_stage = DevelopmentStage::new(
             device,
             queue,
+            &development_pipelines,
             DevelopmentSource::Raster(crate::core::image::source::RasterEncoding::Srgb),
             source_texture.view(),
             development_output_texture.view(),
@@ -94,6 +99,7 @@ impl ImageProcessingGraph {
             development_parameters_buffer,
             adjustment_parameters_buffer,
             output_transform_parameters_buffer,
+            development_pipelines,
             development_stage,
             adjustment_stage,
             output_transform_stage,
@@ -106,6 +112,20 @@ impl ImageProcessingGraph {
             process_version: ProcessVersion::default(),
             output_transform: OutputTransformSettings::direct_sdr(),
         }
+    }
+
+    /// The raster preview remains usable while Metal builds the RAW pipelines.
+    pub(in crate::renderer) fn cold_development(
+        &self,
+        device: &wgpu::Device,
+        source: DevelopmentSource,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        if source != DevelopmentSource::RawBayer2x2 || !self.development_pipelines.needs_raw() {
+            return None;
+        }
+        let pipelines = self.development_pipelines.clone();
+        let device = device.clone();
+        Some(Box::new(move || pipelines.prepare_raw(&device)))
     }
 
     /// Detached preparation lets Metal compile without holding the live renderer mutex.
@@ -382,6 +402,7 @@ impl ImageProcessingGraph {
         self.development_stage.rebuild_or_rebind(
             device,
             queue,
+            &self.development_pipelines,
             development_source,
             self.source_texture.view(),
             self.development_output_texture.view(),

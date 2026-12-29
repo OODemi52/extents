@@ -124,7 +124,19 @@ impl RendererManager {
             .await
             .map_err(|error| error.to_string())?;
         Self::lock(&handle)?.pending_renderer(&path, request_id)?;
-        let decoded = decode_input(path.clone(), true).await;
+        let mut decoded = decode_input(path.clone(), true).await;
+        if let Ok(image) = &decoded {
+            let prepare = Self::lock(&handle)?
+                .pending_renderer(&path, request_id)?
+                .cold_development(&image.input);
+            if let Some(prepare) = prepare {
+                if let Err(error) = tauri::async_runtime::spawn_blocking(prepare).await {
+                    decoded = Err(format!("Could not prepare RAW development: {error}"));
+                }
+            }
+        }
+        // Selection may have changed during either decode or pipeline creation.
+        // Only the current request can install a texture or clear a failed load.
         let mut manager = Self::lock(&handle)?;
         let renderer = manager.pending_renderer(&path, request_id)?;
         let result = decoded.and_then(|decoded| {
