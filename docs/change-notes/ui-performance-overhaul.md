@@ -56,6 +56,8 @@ The GPU counts the full display image for the histogram. It ignores fully transp
 
 ### 8. Responsiveness and memory
 
+The thumbnail queue retains the newest 96 speculative paths and uses up to two workers while reserving foreground capacity. Visible requests waiting on a failed or deferred job wake up and can retry. In a 512-item browser replay, the filmstrip requested nearby thumbnails only for its initial position. With prefetch tied to the rendered items, each of three long scrolls requested 30 neighbors on each side after settling. The offscreen active option stayed mounted without expanding that range. This checks request ordering and counts. It does not measure disk or decode speed.
+
 The GPU receives a single channel for Bayer samples. The normalized Bayer intermediate uses two channels. Offscreen readback splits large results into row groups. The 64 MiB staging bound does not cap full-image textures or the final CPU result. A retained worker keeps the source resident and checks for changes before reuse.
 
 | Local development measurement | Earlier | Later |
@@ -87,7 +89,7 @@ Run from the checkout after `npm ci` and, on macOS, `./scripts/compile-macos-ico
 | --- | --- |
 | `node_modules/.bin/tsc --noEmit` | Passed |
 | `node_modules/.bin/eslint .` | Zero errors, 41 warnings. The npm lint shortcut rewrites files. |
-| `npm run test:ui` | Production build and 37 browser checks passed. Chrome ran offline with a simulated Tauri bridge. Vite reported a large bundle. |
+| `npm run test:ui` | Production build and 38 browser checks passed. Chrome ran offline with a simulated Tauri bridge. Vite reported a large bundle. |
 | `npm run test:agent` | 60 passed using deterministic adapters |
 | `npm audit --audit-level=moderate` | Zero reported vulnerabilities at review time |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | Passed |
@@ -149,5 +151,6 @@ Commit | Area | Change
 [6c46034](https://github.com/OODemi52/extents/commit/6c46034d8295cb4a5e83c9db0cd37d305e71f18e) | Interrupted grid transitions | Account for scrolling and wrapping before continuing a tile animation.
 [ede34fb](https://github.com/OODemi52/extents/commit/ede34fbb048304be32957ead8466ace1626879b4) | Distribution materials | Include the application and Inter license texts alongside existing notices.
 [33b45ce](https://github.com/OODemi52/extents/commit/33b45ce046b6ded26f9bc19c07874a08bc148b5e) | Frontend packaging | Remove the remote profiling tag and keep documentation out of the generated styles.
+[c1eb889](https://github.com/OODemi52/extents/commit/c1eb8898a643bcf5e232a40876b89317499da870) | Filmstrip prefetch | Request neighbors of the current visible range after scrolling settles.
 
 </details>
