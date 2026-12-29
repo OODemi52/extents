@@ -99,4 +99,49 @@ await withEditor(async (page) => {
   console.log(
     "PASS external edit protected. Discard requires confirmation and reloads disk",
   );
+
+  const close = () => page.evaluate(() => window.ui.requestClose());
+  const takeCalls = () => page.evaluate(() => window.ui.windowCalls.splice(0));
+  const draft = () =>
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem("extents.edit-draft.1:A.png")),
+    );
+
+  await close();
+  assert.deepEqual(await takeCalls(), ["destroy"]);
+  console.log("PASS clean close can destroy the main window");
+
+  await hold("save:A.png");
+  await edit(1);
+  const closing = close();
+  await waiting("save:A.png");
+  assert.deepEqual(await takeCalls(), []);
+  assert.equal((await draft()).recipe.exposure_ev, 1);
+  await release("save:A.png", "Disk full");
+  await closing;
+  await page.getByRole("alert").waitFor();
+  await close();
+  assert.deepEqual(await takeCalls(), []);
+  assert.equal((await state()).disk["A.png"], -2);
+  assert.equal((await draft()).recipe.exposure_ev, 1);
+  await page.getByRole("button", { name: "Retry save" }).click();
+  await page.waitForFunction(() => !window.ui.state().dirty);
+  assert.equal((await state()).disk["A.png"], 1);
+  assert.equal(await draft(), null);
+  console.log("PASS failed close keeps the draft until retry succeeds");
+
+  await hold("save:A.png");
+  await edit(2);
+  const pendingClose = close();
+  await waiting("save:A.png");
+  await edit(3);
+  assert.deepEqual(await takeCalls(), []);
+  await release("save:A.png");
+  await pendingClose;
+  assert.equal((await state()).disk["A.png"], 3);
+  assert.equal(await draft(), null);
+  assert.deepEqual(await takeCalls(), ["close", "destroy"]);
+  console.log(
+    "PASS close waits for the newest edit before destroying the window",
+  );
 });

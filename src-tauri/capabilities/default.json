@@ -11,6 +11,7 @@
     "dialog:default",
     "core:window:default",
     "core:window:allow-close",
+    "core:window:allow-destroy",
     "core:menu:default",
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",

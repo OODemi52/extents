@@ -1,5 +1,6 @@
 // The actual shell and stores run in Chrome. Only the Tauri bridge is a fixture.
 // No OS files, network access, image codecs or GPU calls are used.
+import capability from "../../src-tauri/capabilities/default.json";
 import { useImageStore as album } from "@/store/image-store";
 import { useLayoutStore as layout } from "@/store/layout-store";
 import { useActiveSidecarStore as edits } from "@/features/sidecar/store/active-sidecar-store";
@@ -53,7 +54,20 @@ const gate = async (key) => {
       pending.set(key, { resolve, reject }),
     );
 };
+
+// Let the installed Tauri Window API decide when to destroy the window.
+// The native close command raises another close request after a dirty save.
+const callbacks = new Map();
+const windowCalls = [];
+const closeEvent = "tauri://close-requested";
+let closeHandler;
+const requestClose = () =>
+  callbacks.get(closeHandler)({ event: closeEvent, id: closeHandler });
+
+window.isTauri = true;
 window.ui = {
+  windowCalls,
+  requestClose,
   state,
   flush: flushSidecar,
   select: (i) => album.getState().selectSingleByIndex(i),
@@ -81,9 +95,32 @@ window.__TAURI_INTERNALS__ = {
     currentWebview: { label: "main" },
   },
   convertFileSrc: () => "",
-  transformCallback: () => ++sequence,
-  unregisterCallback() {},
+  transformCallback(callback) {
+    const id = ++sequence;
+    callbacks.set(id, callback);
+    return id;
+  },
+  unregisterCallback(id) {
+    callbacks.delete(id);
+  },
   async invoke(cmd, args) {
+    if (cmd === "plugin:event|listen" && args.event === closeEvent) {
+      closeHandler = args.handler;
+      return closeHandler;
+    }
+    if (cmd === "plugin:window|close" || cmd === "plugin:window|destroy") {
+      const action = cmd.split("|")[1];
+      if (
+        args.label !== "main" ||
+        capability.windows.length !== 1 ||
+        capability.windows[0] !== args.label ||
+        !capability.permissions.includes(`core:window:allow-${action}`)
+      )
+        throw new Error(`Missing main-only permission for ${cmd}`);
+      windowCalls.push(action);
+      if (action === "close") return requestClose();
+      return;
+    }
     if (cmd === "get_home_dir") return "/Photos";
     if (cmd === "load_sidecar") {
       const current = structuredClone(disk.get(args.path));
