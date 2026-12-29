@@ -36,6 +36,7 @@ pub struct Renderer {
     measured_viewport: Viewport,
     manual: bool,
     opening: Option<FrameOpening>,
+    presentation_pending: bool,
 }
 
 impl Renderer {
@@ -83,6 +84,7 @@ impl Renderer {
             measured_viewport: Viewport::default(),
             manual: false,
             opening: None,
+            presentation_pending: false,
         };
 
         renderer.refresh_texture_inspection();
@@ -122,6 +124,7 @@ impl Renderer {
     }
 
     pub fn update_vertices(&mut self) {
+        self.presentation_pending = false;
         let window_width = self.surface.width();
 
         let window_height = self.surface.height();
@@ -390,13 +393,7 @@ impl Renderer {
         let surface = [self.surface.width(), self.surface.height()];
         let viewport = frame.viewport_for(self.measured_viewport, surface, self.manual);
         let moved = self.viewer.update_viewport(viewport);
-        let opening = frame.opening_for(surface);
-        if self.opening == opening {
-            return moved;
-        }
-        self.opening = opening;
-        self.display_resources.set_opening(&self.gpu.queue, opening);
-        true
+        moved || self.opening != frame.opening_for(surface)
     }
 
     pub(super) fn set_frame_opening(&mut self, frame: PresentationFrame) {
@@ -404,7 +401,9 @@ impl Renderer {
         self.apply_layout();
     }
 
-    pub(super) fn present_viewport(
+    /// Accept layout changes in command order, without calling into Metal.
+    /// A pending draw always uses the latest state, including a later suspend.
+    pub(super) fn stage_viewport(
         &mut self,
         frame: PresentationFrame,
         viewport: Viewport,
@@ -412,14 +411,22 @@ impl Renderer {
         scale: f32,
         offset_x: f32,
         offset_y: f32,
-    ) {
+    ) -> bool {
         self.frame = Some(frame);
         self.measured_viewport = viewport;
         self.manual = manual;
         let moved = self.apply_layout();
         let transformed = self.viewer.update_user_transform(scale, offset_x, offset_y);
         let resumed = self.set_presentation_suspended(false);
-        if moved || transformed || resumed {
+        if self.presentation_pending || !(moved || transformed || resumed) {
+            return false;
+        }
+        self.presentation_pending = true;
+        true
+    }
+
+    pub(super) fn draw_pending_viewport(&mut self) {
+        if self.presentation_pending {
             self.update_vertices();
             self.render();
         }
@@ -448,6 +455,17 @@ impl Renderer {
     pub fn render(&mut self) {
         if self.render_schedule.is_paused() {
             return;
+        }
+
+        if self.presentation_pending {
+            self.update_vertices();
+        }
+        let opening = self
+            .frame
+            .and_then(|frame| frame.opening_for([self.surface.width(), self.surface.height()]));
+        if self.opening != opening {
+            self.opening = opening;
+            self.display_resources.set_opening(&self.gpu.queue, opening);
         }
 
         let output = match self.surface.current_texture() {

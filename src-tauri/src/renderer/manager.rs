@@ -236,7 +236,7 @@ impl RendererManager {
         }
     }
 
-    /// Restores presentation after atomically applying the active viewport state.
+    /// Returns whether the caller needs to schedule a draw for this viewport.
     pub fn resume_renderer_presentation(
         &mut self,
         path: &str,
@@ -250,19 +250,23 @@ impl RendererManager {
         scale: f32,
         offset_x: f32,
         offset_y: f32,
-    ) {
+    ) -> bool {
+        self.renderer.as_mut().is_some_and(|renderer| {
+            renderer.owns_request(path, request_id)
+                && renderer.stage_viewport(
+                    frame,
+                    Viewport::measured(x, y, width, height),
+                    manual,
+                    scale,
+                    offset_x,
+                    offset_y,
+                )
+        })
+    }
+
+    pub fn draw_pending_viewport(&mut self) {
         if let Some(renderer) = self.renderer.as_mut() {
-            if !renderer.owns_request(path, request_id) {
-                return;
-            }
-            renderer.present_viewport(
-                frame,
-                Viewport::measured(x, y, width, height),
-                manual,
-                scale,
-                offset_x,
-                offset_y,
-            );
+            renderer.draw_pending_viewport();
         }
     }
 

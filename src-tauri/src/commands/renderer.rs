@@ -215,9 +215,18 @@ pub fn resume_renderer_presentation(
     let Some(mut manager) = RendererManager::try_lock_frame(&state.renderer_manager)? else {
         return Ok(false);
     };
-    manager.resume_renderer_presentation(
+    if manager.resume_renderer_presentation(
         &path, request_id, frame, manual, x, y, width, height, scale, offset_x, offset_y,
-    );
+    ) {
+        // Metal can block for a shader compile even with the manager unlocked.
+        // Send no captured frame or photo to the worker. A resize, suspension,
+        // or selection change can satisfy or supersede the pending draw.
+        let handle = state.renderer_manager.clone();
+        tauri::async_runtime::spawn_blocking(move || match RendererManager::lock(&handle) {
+            Ok(mut manager) => manager.draw_pending_viewport(),
+            Err(error) => warn!("{error}"),
+        });
+    }
     Ok(true)
 }
 
