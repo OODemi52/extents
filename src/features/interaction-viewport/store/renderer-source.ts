@@ -41,21 +41,21 @@ function fail(source: Source, error: unknown) {
   );
 }
 
+export function clearRendererSource() {
+  if (!useRendererSource.getState()) return;
+  useRendererSource.setState(null, true);
+  useImageTransformStore.getState().resetTransform();
+  void api.renderer.clearRenderer().catch((error) => window.reportError(error));
+}
+
 export function selectRendererSource(
   path: string | null,
   viewport: CommandArgs["update_viewport"],
   deferred: boolean,
 ) {
-  if ((useRendererSource.getState()?.path ?? null) === path) return;
+  if (!path) return clearRendererSource();
+  if (useRendererSource.getState()?.path === path) return;
   useImageTransformStore.getState().resetTransform();
-  if (!path) {
-    useRendererSource.setState(null, true);
-    void api.renderer
-      .clearRenderer()
-      .catch((error) => window.reportError(error));
-
-    return;
-  }
   const opening: Source = {
     path,
     requestId: null,

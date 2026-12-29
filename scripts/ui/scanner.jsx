@@ -1,5 +1,6 @@
 // Mount the real folder hook in an isolated frame. Only picker replies and
 // Tauri scan events are simulated. No photo or directory is opened.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { useFolderScanner } from "@/hooks/use-folder-scanner";
@@ -63,4 +64,8 @@ function Scanner() {
   return null;
 }
 
-createRoot(document.body).render(<Scanner />);
+createRoot(document.body).render(
+  <QueryClientProvider client={new QueryClient()}>
+    <Scanner />
+  </QueryClientProvider>,
+);

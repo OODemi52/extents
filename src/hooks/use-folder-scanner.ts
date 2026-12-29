@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { message, open } from "@tauri-apps/plugin-dialog";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import { dirname } from "@tauri-apps/api/path";
@@ -7,6 +8,9 @@ import { useImageStore } from "@/store/image-store";
 import { FileMetadata } from "@/types/image";
 import { useFileSystemStore } from "@/features/file-browser/store/file-system-store";
 import { useFilterStore } from "@/features/filter/stores/filter-store";
+import { clearRendererSource } from "@/features/interaction-viewport/store/renderer-source";
+import { flushSidecar } from "@/features/sidecar/hooks/use-save-active-sidecar";
+import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { api } from "@/services/api";
 
 const SUPPORTED_IMAGE_EXTENSIONS = [
@@ -76,6 +80,7 @@ type OpenFolder = (
 ) => Promise<void>;
 
 export function useFolderScanner() {
+  const queryClient = useQueryClient();
   const setFiles = useImageStore((state) => state.setFiles);
   const appendFiles = useImageStore((state) => state.appendFiles);
   const setCurrentImageData = useImageStore(
@@ -187,6 +192,17 @@ export function useFolderScanner() {
     });
   }, [cleanupScanListeners, setIsLoading]);
 
+  const clearResults = useCallback(() => {
+    setFiles([]);
+    setCurrentImageData(null);
+    // Grid and checkpoint review retain the native image. Even a matching
+    // pathname can refer to a new file after a rescan. Discard outstanding
+    // proxy queries too, so late replies cannot fill the new selection.
+    clearRendererSource();
+    queryClient.removeQueries({ queryKey: ["thumbnail"] });
+    queryClient.removeQueries({ queryKey: ["image-preview"] });
+  }, [queryClient, setCurrentImageData, setFiles]);
+
   const openFolder: OpenFolder = useCallback(
     async (
       path: string | null = null,
@@ -220,10 +236,7 @@ export function useFolderScanner() {
 
       requestedPhoto.current = initialFilePath;
       setIsLoading(true);
-      // Even a rescan of the same folder must not satisfy a new file request
-      // from the previous list or leave an old photograph editable on failure.
-      setFiles([]);
-      setCurrentImageData(null);
+      clearResults();
       if (initialFilePath || folderPath !== lastOpenedFolder.current) {
         useFilterStore.getState().clearFilters();
       }
@@ -238,13 +251,19 @@ export function useFolderScanner() {
       let isFirstBatch = true;
       const failScan = (error: unknown) => {
         console.error("Folder scan failed:", error);
-        setFiles([]);
-        setCurrentImageData(null);
+        clearResults();
         setFolderScanError("This folder could not be scanned.");
         finishScan();
       };
 
       try {
+        // A fast first batch can select the same pathname while the previous
+        // edit is still saving. Join its writer before reading new files.
+        // Failed saves stay with the existing draft and its recovery controls.
+        const previous = useActiveSidecarStore.getState();
+
+        if (previous.dirty && !previous.saveError) await flushSidecar();
+
         scanListeners.current.batch = await listen<FileMetadata[]>(
           "folder-scan-batch",
           ({ payload }) => {
@@ -303,12 +322,11 @@ export function useFolderScanner() {
       }
     },
     [
-      appendFiles,
+      clearResults,
       finishScan,
       flushPendingBatch,
       schedulePendingBatch,
       setCurrentFolderPath,
-      setCurrentImageData,
       setFolderScanError,
       setFiles,
       setIsLoading,
