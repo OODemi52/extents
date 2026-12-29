@@ -174,6 +174,10 @@ impl Renderer {
         self.gpu.device.limits().max_texture_dimension_2d
     }
 
+    pub(super) fn has_preview(&self) -> bool {
+        self.has_image && self.full_source_path.is_none()
+    }
+
     /// Sets the current input as the live display image.
     pub(super) fn set_input(
         &mut self,

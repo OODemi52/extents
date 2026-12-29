@@ -1,6 +1,7 @@
 use super::{PresentationFrame, Viewport};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use tauri::WebviewWindow;
@@ -15,6 +16,17 @@ use crate::core::sidecar::Sidecar;
 
 pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 
+fn cold_build_delay(last_resize: Option<Instant>, started: Instant, now: Instant) -> Duration {
+    const QUIET: Duration = Duration::from_millis(80);
+    const MAX_WAIT: Duration = Duration::from_secs(2);
+    let Some(last) = last_resize else {
+        return Duration::ZERO;
+    };
+    QUIET
+        .saturating_sub(now.duration_since(last))
+        .min(MAX_WAIT.saturating_sub(now.duration_since(started)))
+}
+
 /// Command-facing owner of the active renderer lifecycle.
 ///
 /// The manager keeps the optional live renderer behind one boundary and
@@ -23,6 +35,7 @@ pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 pub struct RendererManager {
     renderer: Option<Renderer>,
     frame: Option<PresentationFrame>,
+    last_resize: Option<Instant>,
 }
 
 impl RendererManager {
@@ -31,6 +44,7 @@ impl RendererManager {
         Self {
             renderer: None,
             frame: None,
+            last_resize: None,
         }
     }
 
@@ -82,6 +96,7 @@ impl RendererManager {
     /// Updates the surface size when the window is resized.
     pub fn resize_surface(&mut self, width: u32, height: u32) {
         if let Some(renderer) = self.renderer.as_mut() {
+            self.last_resize = Some(Instant::now());
             renderer.resize(width, height);
         }
     }
@@ -130,7 +145,31 @@ impl RendererManager {
                 .pending_renderer(&path, request_id)?
                 .cold_development(&image.input);
             if let Some(prepare) = prepare {
-                if let Err(error) = tauri::async_runtime::spawn_blocking(prepare).await {
+                // Metal pipeline compilation holds the device lock needed by
+                // surface.configure, even on a separate thread. Keep presenting
+                // the preview during a drag. CPU decode and warm loads don't wait.
+                let owner = handle.clone();
+                let source = path.clone();
+                let build = move || {
+                    let started = Instant::now();
+                    loop {
+                        let Ok(mut manager) = Self::lock(&owner) else {
+                            return;
+                        };
+                        let last = manager.last_resize;
+                        let Ok(renderer) = manager.pending_renderer(&source, request_id) else {
+                            return;
+                        };
+                        let delay = cold_build_delay(last, started, Instant::now());
+                        if delay.is_zero() || !renderer.has_preview() {
+                            break;
+                        }
+                        drop(manager);
+                        std::thread::sleep(delay);
+                    }
+                    prepare();
+                };
+                if let Err(error) = tauri::async_runtime::spawn_blocking(build).await {
                     decoded = Err(format!("Could not prepare RAW development: {error}"));
                 }
             }
@@ -409,5 +448,29 @@ impl RendererManager {
 
         renderer.update_edit_recipe(restore_recipe, version);
         capture_result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_pipeline_budget_ends_on_quiet_or_during_continuous_resize() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(cold_build_delay(None, start, start), Duration::ZERO);
+        assert_eq!(cold_build_delay(Some(start), start, start + ms(60)), ms(20));
+        assert_eq!(
+            cold_build_delay(Some(start), start, start + ms(80)),
+            Duration::ZERO
+        );
+        let recent = start + ms(1990);
+        assert_eq!(cold_build_delay(Some(recent), start, recent), ms(10));
+        let still_resizing = start + ms(2050);
+        assert_eq!(
+            cold_build_delay(Some(still_resizing), start, still_resizing),
+            Duration::ZERO
+        );
     }
 }
