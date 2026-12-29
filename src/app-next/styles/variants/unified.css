@@ -233,7 +233,9 @@
   pointer-events: none;
 }
 
-.next-app[data-shell="unified"] .next-shell-filters[data-open] {
+.next-app[data-shell="unified"]
+  .next-shell-filters[data-open]
+  .next-filter-controls {
   pointer-events: auto;
 }
 
@@ -503,7 +505,6 @@
 
 .next-app[data-shell="unified"] .next-filmstrip [data-photo-navigation] {
   border: 0;
-  padding-inline: 12px;
   scroll-padding-inline: 12px;
   background: transparent;
 }
@@ -591,6 +592,13 @@ body:has(.next-app[data-shell="unified"]) .editor-tooltip {
 
 .next-app[data-shell="unified"] .next-context-panel .next-panel-heading {
   padding-left: 20px;
+}
+
+/* Keep the title outside the centered filter tab on narrow windows. */
+.next-app[data-shell="unified"]:has(.next-shell-filters[data-open])
+  .next-context-panel
+  .next-panel-heading {
+  padding-left: max(20px, calc(100% + 216px - 50vw));
 }
 
 .next-app[data-shell="unified"]

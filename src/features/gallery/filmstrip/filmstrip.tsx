@@ -1,5 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useRef, useEffect, useMemo, useCallback } from "react";
+import {
+  memo,
+  useRef,
+  useEffect,
+  useMemo,
+  useCallback,
+  useLayoutEffect,
+} from "react";
 
 import { usePrefetchThumbnails } from "../hooks/use-thumbnails";
 import { useScrubbing } from "../hooks/use-scrubbing";
@@ -20,6 +27,7 @@ import { useImageStore } from "@/store/image-store";
 
 type Density = "thumb" | "meta" | "rating" | "full";
 const PREFETCH_ITEM_BUFFER = 30;
+const EDGE_INSET = 12;
 
 function densityForSize(size: number): Density {
   if (size < 72) return "thumb";
@@ -35,7 +43,6 @@ type FilmstripProps = {
 
 export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
   const filmstripRef = useRef<HTMLDivElement>(null);
-  const currentFolderPath = useImageStore((state) => state.currentFolderPath);
   const selectedPath = useImageStore((state) =>
     state.selectedIndex !== null
       ? (state.files[state.selectedIndex]?.path ?? null)
@@ -65,7 +72,10 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     horizontal: true,
     count: filteredFiles.length,
     getScrollElement: () => filmstripRef.current,
-    estimateSize: () => itemSize + GAP,
+    estimateSize: () => itemSize,
+    paddingStart: EDGE_INSET,
+    paddingEnd: EDGE_INSET,
+    gap: GAP,
     overscan: 5,
   });
 
@@ -111,7 +121,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     ],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (filteredFiles.length > 0) {
       virtualizer.measure();
     }
@@ -156,23 +166,21 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
     return () => clearTimeout(timer);
   }, [filteredFiles, virtualizer, prefetchThumbnails]);
 
-  useEffect(() => {
-    if (!selectedPath || filteredFiles.length === 0) return;
-    const index = filteredFiles.findIndex((file) => file.path === selectedPath);
-
-    if (index >= 0) {
-      virtualizer.scrollToIndex(index, { align: "center" });
-    }
-  }, [selectedPath, filteredFiles, virtualizer]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = filmstripRef.current;
 
-    if (!element) return;
+    if (!element || activeFilteredIndex < 0) return;
 
-    element.scrollLeft = 0;
-    virtualizer.scrollToOffset(0);
-  }, [currentFolderPath, virtualizer]);
+    // Watch the strip itself: side panels change its width without a window resize.
+    const reveal = () =>
+      virtualizer.scrollToIndex(activeFilteredIndex, { align: "center" });
+    const observer = new ResizeObserver(reveal);
+
+    observer.observe(element);
+    reveal();
+
+    return () => observer.disconnect();
+  }, [activeFilteredIndex, selectedPath, itemSize, virtualizer]);
 
   return (
     <div
@@ -184,7 +192,7 @@ export const Filmstrip = memo(function Filmstrip({ height }: FilmstripProps) {
       }
       aria-label="Filmstrip"
       aria-multiselectable="true"
-      className="h-full overflow-x-auto overflow-y-hidden px-2 pb-2"
+      className="h-full overflow-x-auto overflow-y-hidden pb-2"
       data-photo-navigation="true"
       role="listbox"
       style={{ contain: "strict" }}

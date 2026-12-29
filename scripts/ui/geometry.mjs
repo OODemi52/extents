@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { withEditor } from "./browser.mjs";
+
+await withEditor(async (page) => {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const grid = page.getByRole("listbox", { name: "Photos", exact: true });
+  const strip = page.getByRole("listbox", { name: "Filmstrip", exact: true });
+  const resize = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await frames();
+  };
+  // Wait for ResizeObserver, the queued viewport update, then layout.
+  const frames = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+        ),
+    );
+  const visible = async (list, path) => {
+    await list
+      .getByRole("option", { name: path, exact: true, selected: true })
+      .waitFor();
+    await frames();
+    const bounds = await list.evaluate((el) => {
+      const item = document.getElementById(
+        el.getAttribute("aria-activedescendant"),
+      );
+      if (!item) return null;
+      const box = el.getBoundingClientRect();
+      const r = item.getBoundingClientRect();
+      return {
+        path: item.getAttribute("aria-label"),
+        left: r.left - box.left,
+        top: r.top - box.top,
+        right: box.right - r.right,
+        bottom: box.bottom - r.bottom,
+      };
+    });
+    assert.equal(bounds?.path, path);
+    assert.ok(
+      Math.min(bounds.left, bounds.top, bounds.right, bounds.bottom) >= 0,
+      JSON.stringify(bounds),
+    );
+    return bounds;
+  };
+  await page.evaluate(() => {
+    // Keep the three existing sidecar fixtures at the edges and in the middle.
+    const [first, middle, last] = window.ui.album.getState().files;
+    function filler(prefix, length) {
+      return Array.from({ length }, (_, i) => {
+        const path = prefix + i + ".png";
+        return { ...first, path, fileName: path };
+      });
+    }
+    window.ui.album
+      .getState()
+      .setFiles([
+        first,
+        ...filler("A", 255),
+        middle,
+        ...filler("B", 254),
+        last,
+      ]);
+  });
+  await resize(1280, 800);
+  await button("Grid view").click();
+  await grid.press("Home");
+  await visible(grid, "A.png");
+  await grid.press("End");
+  await visible(grid, "C.png");
+  await resize(900, 600);
+  await visible(grid, "C.png");
+  await resize(1440, 930);
+  await visible(grid, "C.png");
+  await grid.evaluate((el) => (el.scrollTop = 4000));
+  await frames();
+  const anchor = await grid.evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    return [...el.querySelectorAll('[role="option"]')]
+      .find((item) => item.getBoundingClientRect().bottom > bounds.top)
+      .getAttribute("aria-label");
+  });
+  await resize(900, 600);
+  assert.ok(
+    await grid
+      .getByRole("option", { name: anchor, exact: true })
+      .evaluate((item) => {
+        const list = item.closest('[role="listbox"]').getBoundingClientRect();
+        const box = item.getBoundingClientRect();
+        return box.bottom > list.top && box.top < list.bottom;
+      }),
+  );
+  await grid.press("Home");
+  await visible(grid, "A.png");
+  await grid.press("End");
+  await visible(grid, "C.png");
+  console.log(
+    "PASS grid edges, selected row and independent scroll anchor through resize",
+  );
+
+  await button("Detail view").click();
+  const end = await visible(strip, "C.png");
+  await resize(1280, 800);
+  await visible(strip, "C.png");
+  await resize(900, 600);
+  await visible(strip, "C.png");
+  await strip.press("Home");
+  const start = await visible(strip, "A.png");
+  assert.equal(start.left, end.right);
+  const sash = page.getByRole("separator", { name: "Resize filmstrip" });
+  await strip.press("End");
+  await visible(strip, "C.png");
+  await sash.press("ArrowUp");
+  await visible(strip, "C.png");
+  await page.evaluate(() => window.ui.select(256));
+  await visible(strip, "B.png");
+  await sash.press("ArrowDown");
+  await visible(strip, "B.png");
+  await resize(1440, 930);
+  await visible(strip, "B.png");
+  await resize(900, 600);
+  await visible(strip, "B.png");
+  console.log(
+    "PASS filmstrip edges and visible selection through window and thumbnail size changes",
+  );
+
+  await button("Show filters").click();
+  await frames();
+  const hits = await page.evaluate(() => {
+    const tab = document
+      .querySelector(".next-shell-filters")
+      .getBoundingClientRect();
+    const title = document
+      .querySelector(".next-context-panel .next-panel-heading span")
+      .getBoundingClientRect();
+    const hit = (x, y) =>
+      !!document.elementFromPoint(x, y)?.closest(".next-shell-filters");
+    return [
+      hit(tab.left + 8, tab.top + 25),
+      hit(tab.right - 8, tab.top + 25),
+      hit(title.left + 1, title.top + title.height / 2),
+      hit(tab.left + tab.width / 2, tab.top + 25),
+    ];
+  });
+  assert.deepEqual(hits, [false, false, false, true]);
+  console.log(
+    "PASS narrow filter tab admits hits only over its visible controls and clears the panel heading",
+  );
+});

@@ -60,7 +60,7 @@ type VirtualGridProps = {
   onSelect: (path: string, selectionMode?: "single" | "multi") => void;
   prefetchThumbnails: (paths: string[]) => void;
   scrollElementRef: RefObject<HTMLDivElement | null>;
-  selectedPath: string | null;
+  selectedIndex: number;
   selectedPaths: Set<string>;
   showFileExtensionInGrid: boolean;
   showFileNameInGrid: boolean;
@@ -174,7 +174,7 @@ export const VirtualGrid = memo(
       onSelect,
       prefetchThumbnails,
       scrollElementRef,
-      selectedPath,
+      selectedIndex,
       selectedPaths,
       showFileExtensionInGrid,
       showFileNameInGrid,
@@ -188,6 +188,7 @@ export const VirtualGrid = memo(
     const viewportRef = useRef(EMPTY_VIEWPORT);
     const geometryRef = useRef(getGridGeometry(0, files.length));
     const itemCountRef = useRef(files.length);
+    const selectedIndexRef = useRef(selectedIndex);
     const layoutSnapshotRef = useRef<LayoutSnapshot | null>(null);
     const animationsRef = useRef(new Map<string, Animation>());
     const reducedMotionRef = useRef(false);
@@ -195,6 +196,7 @@ export const VirtualGrid = memo(
     const [viewport, setViewport] = useState(EMPTY_VIEWPORT);
 
     itemCountRef.current = files.length;
+    selectedIndexRef.current = selectedIndex;
 
     const geometry = useMemo(
       () => getGridGeometry(viewport.width, files.length),
@@ -244,25 +246,34 @@ export const VirtualGrid = memo(
 
       if (
         previousGeometry.width > 0 &&
-        Math.abs(width - previousGeometry.width) >= 1 &&
+        (width !== previousGeometry.width ||
+          height !== previousViewport.height) &&
         itemCountRef.current > 0
       ) {
-        const previousRow = Math.floor(
-          previousViewport.scrollTop / previousGeometry.rowStride,
+        const selected = selectedIndexRef.current;
+        const top = previousViewport.scrollTop;
+        const rowTop = (index: number, layout: GridGeometry) =>
+          Math.floor(index / layout.columns) * layout.rowStride;
+        const selectedTop = rowTop(selected, previousGeometry);
+
+        // Keep a visible selection in view as rows wrap. If the user scrolled
+        // away from it, anchor the first visible row at its previous offset.
+        const keepSelection =
+          selected >= 0 &&
+          selectedTop >= top &&
+          selectedTop + previousGeometry.cellSize <=
+            top + previousViewport.height;
+        const anchor = keepSelection
+          ? selected
+          : Math.floor(top / previousGeometry.rowStride) *
+            previousGeometry.columns;
+        const offset = Math.min(
+          rowTop(anchor, previousGeometry) - top,
+          Math.max(0, height - nextGeometry.cellSize),
         );
-        const anchorIndex = Math.min(
-          itemCountRef.current - 1,
-          previousRow * previousGeometry.columns,
-        );
-        const rowProgress =
-          (previousViewport.scrollTop -
-            previousRow * previousGeometry.rowStride) /
-          previousGeometry.rowStride;
-        const nextRow = Math.floor(anchorIndex / nextGeometry.columns);
 
         scrollTop = clampScrollTop(
-          nextRow * nextGeometry.rowStride +
-            rowProgress * nextGeometry.rowStride,
+          rowTop(anchor, nextGeometry) - offset,
           nextGeometry,
           height,
         );
@@ -597,7 +608,7 @@ export const VirtualGrid = memo(
           } else if (itemStart < viewportStart) {
             nextScrollTop = itemStart;
           } else if (itemEnd > viewportEnd) {
-            nextScrollTop = itemEnd - element.clientHeight;
+            nextScrollTop = itemEnd - viewportHeight;
           }
 
           element.scrollTop = clampScrollTop(
@@ -639,7 +650,7 @@ export const VirtualGrid = memo(
               <GridItem
                 file={file}
                 index={index}
-                isActive={file.path === selectedPath}
+                isActive={index === selectedIndex}
                 isSelected={selectedPaths.has(file.path)}
                 showFileExtensionInGrid={showFileExtensionInGrid}
                 showFileNameInGrid={showFileNameInGrid}

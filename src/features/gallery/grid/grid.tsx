@@ -179,13 +179,10 @@ export const Grid = memo(function Grid({
   }, [active, queryClient, selectedPath]);
 
   useEffect(() => {
-    if (!active || !selectedPath || filteredFiles.length === 0) return;
-    const index = filteredFiles.findIndex((file) => file.path === selectedPath);
-
-    if (index >= 0) {
-      virtualGridRef.current?.scrollToIndex(index, "auto");
+    if (active && activeFilteredIndex >= 0) {
+      virtualGridRef.current?.scrollToIndex(activeFilteredIndex, "auto");
     }
-  }, [active, selectedPath, filteredFiles]);
+  }, [active, activeFilteredIndex, selectedPath]);
 
   const hasOpenFolder = Boolean(currentFolderPath);
   const showNoFolder =
@@ -320,7 +317,7 @@ export const Grid = memo(function Grid({
             files={filteredFiles}
             prefetchThumbnails={prefetchThumbnails}
             scrollElementRef={containerRef}
-            selectedPath={selectedPath ?? null}
+            selectedIndex={activeFilteredIndex}
             selectedPaths={selectedPaths}
             showFileExtensionInGrid={showFileExtensionInGrid}
             showFileNameInGrid={showFileNameInGrid}
