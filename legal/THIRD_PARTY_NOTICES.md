@@ -24,8 +24,16 @@ Rawler source and project information:
 - <https://github.com/dnglab/dnglab>
 - <https://crates.io/crates/rawler>
 
-The complete LGPL-2.1 text is available in [`LGPL-2.1.txt`](LGPL-2.1.txt).
-Rebuild instructions are available in [`RELINKING.md`](RELINKING.md).
+The source tree contains `legal/LGPL-2.1.txt` and `legal/RELINKING.md`.
+In the application and release files, look for `RAWLER-LGPL-2.1.txt` and
+`RAWLER-RELINKING.md`.
+
+## Inter
+
+The editor uses [Inter](https://github.com/rsms/inter), copyright (c) 2016
+The Inter Project Authors. The SIL Open Font License 1.1 is included as
+`public/Inter-OFL.txt` in the source tree and `Inter-OFL.txt` in the
+application's legal resources and release files.
 
 ## CIE spectral locus
 

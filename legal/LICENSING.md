@@ -1,8 +1,8 @@
 # Licensing and Third-Party Software
 
 Extents' original source code is distributed under the MIT License. The MIT
-license text is available in the repository's root [`LICENSE`](../LICENSE)
-file.
+license text is available in the repository root as `LICENSE` and in the
+application's legal resources and release files as `EXTENTS-LICENSE.txt`.
 
 Third-party dependencies bundled with or compiled into Extents remain subject
 to their own licenses. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
@@ -27,7 +27,8 @@ These materials are attached to the same GitHub release as the application
 binaries and are also included in the installed application's legal resources
 where applicable.
 
-See [`RELINKING.md`](RELINKING.md) for the rebuild procedure.
+See `legal/RELINKING.md` in the source tree or `RAWLER-RELINKING.md` in the
+application's legal resources and release files for the rebuild procedure.
 
 ## Dependency Records
 

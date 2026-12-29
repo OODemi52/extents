@@ -50,6 +50,8 @@
       "icons/icon.ico"
     ],
     "resources": {
+      "../LICENSE": "legal/EXTENTS-LICENSE.txt",
+      "../public/Inter-OFL.txt": "legal/Inter-OFL.txt",
       "../legal/THIRD_PARTY_NOTICES.md": "legal/THIRD_PARTY_NOTICES.md",
       "../legal/LICENSING.md": "legal/EXTENTS-LICENSING.md",
       "../legal/LGPL-2.1.txt": "legal/RAWLER-LGPL-2.1.txt",
