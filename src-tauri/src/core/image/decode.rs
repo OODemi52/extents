@@ -2,8 +2,8 @@ use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
 
+use super::embedded_preview::decode as decode_embedded_preview;
 use anyhow::{anyhow, Context, Result};
-use exif::{In, Reader, Tag};
 use image::{self, DynamicImage, ImageReader, RgbaImage};
 use memmap2::MmapOptions;
 use rawler::imgop::develop::RawDevelop;
@@ -161,6 +161,7 @@ fn orient_file_image(path: &str, is_raw: bool, image: RgbaImage) -> Result<RgbaI
 }
 
 fn decode_raw_file(path: &str) -> Result<RgbaImage> {
+    log::debug!("[preview] Full RAW development");
     let raw_image_data = match rawler::decode_file(path)
         .with_context(|| format!("Failed to decode raw image: {}", path))
     {
@@ -189,59 +190,4 @@ fn decode_raw_file(path: &str) -> Result<RgbaImage> {
     };
 
     Ok(dynamic_image.into_rgba8())
-}
-
-fn decode_embedded_preview(bytes: &[u8], policy: EmbeddedPreviewPolicy) -> Option<RgbaImage> {
-    let minimum_size = match policy {
-        EmbeddedPreviewPolicy::None => return None,
-        EmbeddedPreviewPolicy::Any => 0,
-        EmbeddedPreviewPolicy::MinSize(size) => size,
-    };
-    let mut cursor = Cursor::new(bytes);
-
-    let preview_bytes = match match Reader::new().read_from_container(&mut cursor) {
-        Ok(exif) => extract_jpeg_preview(&exif),
-        Err(_) => None,
-    } {
-        Some(value) => value,
-        None => return None,
-    };
-
-    let embedded_image = match image::load_from_memory(&preview_bytes) {
-        Ok(embedded_image) => embedded_image.to_rgba8(),
-        Err(_) => return None,
-    };
-
-    if embedded_image.width() >= minimum_size || embedded_image.height() >= minimum_size {
-        Some(embedded_image)
-    } else {
-        None
-    }
-}
-
-fn extract_jpeg_preview(exif: &exif::Exif) -> Option<Vec<u8>> {
-    for image_file_directory in [In::PRIMARY, In::THUMBNAIL] {
-        if let (Some(offset_field), Some(length_field)) = (
-            exif.get_field(Tag::JPEGInterchangeFormat, image_file_directory),
-            exif.get_field(Tag::JPEGInterchangeFormatLength, image_file_directory),
-        ) {
-            let offset = (match offset_field.value.get_uint(0) {
-                Some(value) => value,
-                None => return None,
-            }) as usize;
-
-            let length = (match length_field.value.get_uint(0) {
-                Some(value) => value,
-                None => return None,
-            }) as usize;
-
-            let buffer = exif.buf();
-
-            if offset + length <= buffer.len() {
-                return Some(buffer[offset..offset + length].to_vec());
-            }
-        }
-    }
-
-    None
 }

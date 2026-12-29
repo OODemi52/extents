@@ -34,6 +34,8 @@ base64 = "0.22.1"
 image = { version = "0.25.8" }
 lcms2 = { version = "6.3", features = ["static"] }
 imagesize = "0.14"
+# Use the same JPEG implementation as image, with strict preview validation.
+zune-jpeg = "0.5"
 dirs = "6.0.0"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tracing = "0.1.41"
@@ -66,4 +68,10 @@ tauri-plugin-single-instance = "2"
 # Source identity is compared at open and before replacing saved edits.
 # Keep the development build responsive on large camera files too.
 [profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package."zune-jpeg:0.5.8"]
+opt-level = 3
+
+[profile.dev.package.fast_image_resize]
 opt-level = 3

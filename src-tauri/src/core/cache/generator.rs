@@ -10,19 +10,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-// Need to work on optimizations for this
 const THUMBNAIL_LONGEST_EDGE: u32 = 300;
 const THUMBNAIL_JPEG_QUALITY: u8 = 85;
 const PREVIEW_LONGEST_EDGE: u32 = 800;
 const PREVIEW_JPEG_QUALITY: u8 = 85;
-const MINIMUM_EMBEDDED_PREVIEW_SIZE: u32 = 800;
 
 pub fn generate_thumbnail(original_path: &str, cache_path: &Path) -> Result<(), anyhow::Error> {
     generate_scaled_image(
         original_path,
         cache_path,
         THUMBNAIL_LONGEST_EDGE,
-        true,
         THUMBNAIL_JPEG_QUALITY,
     )
 }
@@ -36,7 +33,6 @@ pub fn generate_thumbnail_prefetch(
         original_path,
         cache_path,
         THUMBNAIL_LONGEST_EDGE,
-        true,
         THUMBNAIL_JPEG_QUALITY,
         raw_fallback_limit,
     )
@@ -47,7 +43,6 @@ pub fn generate_preview(original_path: &str, cache_path: &Path) -> Result<(), an
         original_path,
         cache_path,
         PREVIEW_LONGEST_EDGE,
-        true,
         PREVIEW_JPEG_QUALITY,
     )
 }
@@ -56,14 +51,9 @@ fn generate_scaled_image(
     original_path: &str,
     cache_path: &Path,
     max_long_edge: u32,
-    allow_embedded: bool,
     jpeg_quality: u8,
 ) -> Result<(), anyhow::Error> {
-    let embedded_preview = if allow_embedded {
-        EmbeddedPreviewPolicy::Any
-    } else {
-        EmbeddedPreviewPolicy::MinSize(MINIMUM_EMBEDDED_PREVIEW_SIZE)
-    };
+    let embedded_preview = EmbeddedPreviewPolicy::MinSize(max_long_edge);
 
     let source_image = match decode_derived_image(original_path, embedded_preview) {
         Ok(value) => value,
@@ -77,15 +67,10 @@ fn generate_scaled_image_prefetch(
     original_path: &str,
     cache_path: &Path,
     max_long_edge: u32,
-    allow_embedded: bool,
     jpeg_quality: u8,
     raw_fallback_limit: Arc<Semaphore>,
 ) -> Result<(), anyhow::Error> {
-    let embedded_preview = if allow_embedded {
-        EmbeddedPreviewPolicy::Any
-    } else {
-        EmbeddedPreviewPolicy::MinSize(MINIMUM_EMBEDDED_PREVIEW_SIZE)
-    };
+    let embedded_preview = EmbeddedPreviewPolicy::MinSize(max_long_edge);
 
     let maybe_source = match decode_derived_image_prefetch(
         original_path,

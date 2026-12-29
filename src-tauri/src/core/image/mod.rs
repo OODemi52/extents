@@ -1,5 +1,6 @@
 pub mod decode;
 pub mod dimensions;
+mod embedded_preview;
 pub mod exif;
 pub mod histogram;
 pub mod orientation;

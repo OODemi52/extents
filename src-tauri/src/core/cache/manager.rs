@@ -227,12 +227,13 @@ fn cache_filename(path: &str, modified: Duration, byte_length: u64) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(path.as_bytes());
     hasher.update(&modified.as_secs().to_le_bytes());
-    if !is_supported_raw_extension(path) {
-        // Old raster proxies contain the original encoded numbers with no ICC conversion.
+    if is_supported_raw_extension(path) {
+        hasher.update(b"raw-camera-preview-v1");
+    } else {
         hasher.update(b"raster-srgb-v1");
-        hasher.update(&modified.subsec_nanos().to_le_bytes());
-        hasher.update(&byte_length.to_le_bytes());
     }
+    hasher.update(&modified.subsec_nanos().to_le_bytes());
+    hasher.update(&byte_length.to_le_bytes());
     format!("{}.jpg", hasher.finalize().to_hex())
 }
 
@@ -241,7 +242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn color_managed_rasters_invalidate_legacy_and_same_second_cache_entries() {
+    fn derived_images_invalidate_legacy_and_same_second_cache_entries() {
         let modified = Duration::new(42, 110);
         let legacy = |path: &str| {
             let mut hash = blake3::Hasher::new();
@@ -256,7 +257,13 @@ mod tests {
             current,
             cache_filename("source.JPG", Duration::new(42, 120), 123)
         );
-        assert_eq!(
+        let canon = cache_filename("source.CR3", modified, 123);
+        assert_ne!(canon, cache_filename("source.CR3", modified, 124));
+        assert_ne!(
+            canon,
+            cache_filename("source.CR3", Duration::new(42, 120), 123)
+        );
+        assert_ne!(
             legacy("source.CR3"),
             cache_filename("source.CR3", modified, 123)
         );
