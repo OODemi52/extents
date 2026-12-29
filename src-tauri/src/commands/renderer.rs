@@ -1,9 +1,9 @@
 use crate::app::AppState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
-use crate::renderer::{PresentationFrame, Viewport};
 use crate::renderer::{
-    DisplayScopeKind, FullImageInfo, InspectionSnapshot, RenderState, RendererManager,
+    DisplayScopeKind, FullImageInfo, InspectionSnapshot, PresentationFrame, RenderState,
+    RendererManager, Viewport,
 };
 use log::{info, warn};
 use tauri::State;
