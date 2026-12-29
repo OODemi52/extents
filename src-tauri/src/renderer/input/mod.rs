@@ -4,7 +4,8 @@ mod raw;
 use anyhow::Result;
 
 use super::processing_graph::DevelopmentParameters;
-use crate::core::image::source::{decode_source_from_path, ImageSource};
+use crate::core::editing::ProcessVersion;
+use crate::core::image::source::{decode_source_from_path, ImageSource, RasterEncoding};
 use crate::core::image::ImageDimensions;
 
 /// Renderer-ready input built from source-domain image data.
@@ -25,10 +26,15 @@ impl Input {
     pub(in crate::renderer) fn new(
         image: InputImage,
         development_source: DevelopmentSource,
-        development_parameters: DevelopmentParameters,
+        mut development_parameters: DevelopmentParameters,
         output_transform: OutputTransformSettings,
         source_metadata: SourceMetadata,
     ) -> Self {
+        development_parameters.prepare_auto(
+            image.texels(),
+            image.dimensions().width(),
+            image.dimensions().height(),
+        );
         Self {
             image,
             development_source,
@@ -50,7 +56,7 @@ impl Input {
 
     /// Returns the GPU development parameters for the uploaded source.
     pub(super) fn development_parameters(&self) -> DevelopmentParameters {
-        self.development_parameters
+        self.development_parameters.clone()
     }
 
     /// Returns how this input should be transformed for display.
@@ -104,21 +110,24 @@ impl InputImage {
 /// Selects the graph development pipeline for renderer source input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::renderer) enum DevelopmentSource {
-    RasterSrgb,
+    Raster(RasterEncoding),
     RawBayer2x2,
 }
 
 impl DevelopmentSource {
     pub(super) fn source_kind(self) -> &'static str {
         match self {
-            Self::RasterSrgb => "Raster",
+            Self::Raster(_) => "Raster",
             Self::RawBayer2x2 => "RAW",
         }
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::RasterSrgb => "Raster sRGB",
+            Self::Raster(RasterEncoding::Srgb) => "Raster sRGB",
+            Self::Raster(RasterEncoding::EmbeddedSrgb) => "Raster sRGB (embedded ICC)",
+            Self::Raster(RasterEncoding::ProfileFallback) => "Raster sRGB (embedded ICC fallback)",
+            Self::Raster(RasterEncoding::LinearRec2020) => "ICC raster to linear Rec.2020",
             Self::RawBayer2x2 => "RAW Bayer 2x2",
         }
     }
@@ -152,6 +161,7 @@ impl DisplayIntent {
 pub(super) struct OutputTransformSettings {
     display_intent: DisplayIntent,
     base_exposure_ev: f32,
+    legacy_base_exposure_ev: f32,
 }
 
 /// Source-domain metadata retained for renderer inspection.
@@ -206,17 +216,38 @@ pub(in crate::renderer) struct SourceRect {
 impl OutputTransformSettings {
     /// Builds output settings for display-referred SDR input.
     pub(super) fn direct_sdr() -> Self {
+        Self::fixed(DisplayIntent::DirectSdr, 0.0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn tone_map_to_sdr(base_exposure_ev: f32) -> Self {
+        Self::fixed(DisplayIntent::ToneMapToSdr, base_exposure_ev)
+    }
+
+    pub(super) fn fixed(display_intent: DisplayIntent, base_exposure_ev: f32) -> Self {
         Self {
-            display_intent: DisplayIntent::DirectSdr,
-            base_exposure_ev: 0.0,
+            display_intent,
+            base_exposure_ev,
+            legacy_base_exposure_ev: base_exposure_ev,
         }
     }
 
-    /// Builds output settings for scene-linear input that should be tone-mapped to SDR.
-    pub(super) fn tone_map_to_sdr(base_exposure_ev: f32) -> Self {
+    /// Invert the camera's headroom normalization so sensor green has a stable
+    /// display exposure across illuminants. Keep placement anchored to As Shot
+    /// as the photographer changes the white balance.
+    pub(super) fn raw(as_shot_green: Option<f32>) -> Self {
+        let legacy_base_exposure_ev = 1.5;
+        let base_exposure_ev = as_shot_green
+            .filter(|green| green.is_normal() && *green > 0.0)
+            // The working signal can reach 2^120. Reserve f32 headroom for
+            // the display matrix even if camera metadata is pathological.
+            .map_or(legacy_base_exposure_ev, |green| {
+                (0.65 - green.log2()).min(6.0)
+            });
         Self {
             display_intent: DisplayIntent::ToneMapToSdr,
             base_exposure_ev,
+            legacy_base_exposure_ev,
         }
     }
 
@@ -226,8 +257,11 @@ impl OutputTransformSettings {
     }
 
     /// Returns the baseline display exposure applied before tone mapping.
-    pub(super) fn base_exposure_ev(self) -> f32 {
-        self.base_exposure_ev
+    pub(super) fn base_exposure_ev(self, version: ProcessVersion) -> f32 {
+        match version {
+            ProcessVersion::V2 => self.legacy_base_exposure_ev,
+            ProcessVersion::V3 => self.base_exposure_ev,
+        }
     }
 }
 

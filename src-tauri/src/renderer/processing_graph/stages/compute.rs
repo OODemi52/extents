@@ -14,8 +14,8 @@ pub(in crate::renderer::processing_graph::stages) struct ImageComputeStageLabels
 
 /// Shared GPU plumbing for an image compute stage.
 ///
-/// This handles the common graph-stage shape used by stages that read one
-/// source texture, write one output texture, and consume one uniform buffer.
+/// Reads a source texture, optionally an auxiliary guide, writes one output
+/// texture, and consumes one uniform buffer. Entry points can share a shader.
 pub(in crate::renderer::processing_graph::stages) struct ImageComputeStage {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -33,10 +33,22 @@ impl ImageComputeStage {
         output_view: &wgpu::TextureView,
         parameters_binding: wgpu::BindingResource<'_>,
         storage_format: wgpu::TextureFormat,
+        auxiliary_view: Option<&wgpu::TextureView>,
+        entry_point: &'static str,
     ) -> Self {
-        let bind_group_layout =
-            create_bind_group_layout(device, labels.bind_group_layout, storage_format);
-        let pipeline = create_pipeline(device, &bind_group_layout, labels, shader_source);
+        let bind_group_layout = create_bind_group_layout(
+            device,
+            labels.bind_group_layout,
+            storage_format,
+            auxiliary_view.is_some(),
+        );
+        let pipeline = create_pipeline(
+            device,
+            &bind_group_layout,
+            labels,
+            shader_source,
+            entry_point,
+        );
         let bind_group = create_bind_group(
             device,
             &bind_group_layout,
@@ -44,6 +56,7 @@ impl ImageComputeStage {
             source_view,
             output_view,
             parameters_binding,
+            auxiliary_view,
         );
 
         Self {
@@ -61,6 +74,7 @@ impl ImageComputeStage {
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         parameters_binding: wgpu::BindingResource<'_>,
+        auxiliary_view: Option<&wgpu::TextureView>,
     ) {
         self.bind_group = create_bind_group(
             device,
@@ -69,6 +83,7 @@ impl ImageComputeStage {
             source_view,
             output_view,
             parameters_binding,
+            auxiliary_view,
         );
     }
 
@@ -106,41 +121,55 @@ fn create_bind_group_layout(
     device: &wgpu::Device,
     label: &'static str,
     output_format: wgpu::TextureFormat,
+    has_auxiliary: bool,
 ) -> wgpu::BindGroupLayout {
+    let mut entries = vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                multisampled: false,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: output_format,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ];
+    if has_auxiliary {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                multisampled: false,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            },
+            count: None,
+        });
+    }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Texture {
-                    multisampled: false,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::StorageTexture {
-                    access: wgpu::StorageTextureAccess::WriteOnly,
-                    format: output_format,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+        entries: &entries,
     })
 }
 
@@ -149,6 +178,7 @@ fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     labels: ImageComputeStageLabels,
     shader_source: &'static str,
+    entry_point: &'static str,
 ) -> wgpu::ComputePipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(labels.pipeline_layout),
@@ -165,7 +195,7 @@ fn create_pipeline(
         label: Some(labels.pipeline),
         layout: Some(&pipeline_layout),
         module: &shader,
-        entry_point: Some("cs_main"),
+        entry_point: Some(entry_point),
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
     })
@@ -178,23 +208,31 @@ fn create_bind_group(
     source_view: &wgpu::TextureView,
     output_view: &wgpu::TextureView,
     parameters_binding: wgpu::BindingResource<'_>,
+    auxiliary_view: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(source_view),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::TextureView(output_view),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: parameters_binding,
+        },
+    ];
+    if let Some(view) = auxiliary_view {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(output_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: parameters_binding,
-            },
-        ],
+        entries: &entries,
     })
 }

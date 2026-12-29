@@ -1,6 +1,7 @@
 mod raster;
 mod raw_bayer;
 
+use crate::core::image::source::RasterEncoding;
 use crate::renderer::input::DevelopmentSource;
 use raster::RasterDevelopmentStage;
 use raw_bayer::RawBayerDevelopmentStage;
@@ -11,11 +12,18 @@ use raw_bayer::RawBayerDevelopmentStage;
 /// development is selected at the graph boundary instead of branching inside one
 /// large shader.
 pub(in crate::renderer::processing_graph) enum DevelopmentStage {
-    Raster(RasterDevelopmentStage),
+    Raster(RasterDevelopmentStage, RasterEncoding),
     RawBayer(RawBayerDevelopmentStage),
 }
 
 impl DevelopmentStage {
+    pub(in crate::renderer::processing_graph) fn camera_rgb(&self) -> Option<&wgpu::Texture> {
+        match self {
+            Self::RawBayer(stage) => Some(stage.camera_rgb()),
+            Self::Raster(..) => None,
+        }
+    }
+
     /// Creates a development pipeline for the provided source kind.
     pub(in crate::renderer::processing_graph) fn new(
         device: &wgpu::Device,
@@ -26,12 +34,15 @@ impl DevelopmentStage {
         development_parameters_binding: wgpu::BindingResource<'_>,
     ) -> Self {
         match development_source {
-            DevelopmentSource::RasterSrgb => Self::Raster(RasterDevelopmentStage::new(
-                device,
-                source_view,
-                output_view,
-                development_parameters_binding,
-            )),
+            DevelopmentSource::Raster(encoding) => Self::Raster(
+                RasterDevelopmentStage::new(
+                    device,
+                    source_view,
+                    output_view,
+                    development_parameters_binding,
+                ),
+                encoding,
+            ),
             DevelopmentSource::RawBayer2x2 => Self::RawBayer(RawBayerDevelopmentStage::new(
                 device,
                 queue,
@@ -45,7 +56,7 @@ impl DevelopmentStage {
     /// Returns the source kind this development pipeline was created for.
     pub(in crate::renderer::processing_graph) fn development_source(&self) -> DevelopmentSource {
         match self {
-            Self::Raster(_) => DevelopmentSource::RasterSrgb,
+            Self::Raster(_, encoding) => DevelopmentSource::Raster(*encoding),
             Self::RawBayer(_) => DevelopmentSource::RawBayer2x2,
         }
     }
@@ -62,6 +73,12 @@ impl DevelopmentStage {
         width: u32,
         height: u32,
     ) {
+        if let (Self::Raster(_, current), DevelopmentSource::Raster(next)) =
+            (&mut *self, development_source)
+        {
+            // Raster encodings share one shader. Its source uniform was updated by the graph.
+            *current = next;
+        }
         if self.development_source() != development_source {
             *self = Self::new(
                 device,
@@ -94,7 +111,7 @@ impl DevelopmentStage {
         height: u32,
     ) {
         match self {
-            Self::Raster(stage) => stage.rebind(
+            Self::Raster(stage, _) => stage.rebind(
                 device,
                 source_view,
                 output_view,
@@ -120,8 +137,21 @@ impl DevelopmentStage {
         height: u32,
     ) {
         match self {
-            Self::Raster(stage) => stage.run(device, queue, width, height),
+            Self::Raster(stage, _) => stage.run(device, queue, width, height),
             Self::RawBayer(stage) => stage.run(device, queue, width, height),
+        }
+    }
+
+    pub(in crate::renderer::processing_graph) fn run_color(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) {
+        match self {
+            Self::Raster(stage, _) => stage.run(device, queue, width, height),
+            Self::RawBayer(stage) => stage.run_color(device, queue, width, height),
         }
     }
 }

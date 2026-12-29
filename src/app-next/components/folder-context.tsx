@@ -15,7 +15,7 @@ export const FolderContext = memo(function FolderContext() {
       className="next-folder-context app-selectable-text"
       title={path ?? undefined}
     >
-      <FolderSimpleIcon aria-hidden="true" size={16} />
+      <FolderSimpleIcon aria-hidden="true" size={16} weight="duotone" />
       {parent ? <span className="next-folder-parent">{parent}</span> : null}
       {parent ? <CaretRightIcon aria-hidden="true" size={11} /> : null}
       <span className="next-folder-name">{name}</span>

@@ -1,39 +1,64 @@
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{ensure, Context, Result};
-use extents_lib::core::editing::EditRecipe;
-use extents_lib::core::sidecar::{load_sidecar, save_sidecar, sidecar_path_for_image};
+use extents_lib::core::editing::{EditRecipe, ProcessVersion, WhiteBalance};
+use extents_lib::core::sidecar::{load_sidecar, save_sidecar, sidecar_path_for_image, Sidecar};
 use extents_lib::renderer::offscreen::OffscreenImage;
 use extents_lib::renderer::output::{RenderSettings, RenderSize};
 
-const USAGE: &str = "Usage: extents-cli render <image> --output <new.png> [--recipe <recipe.json>] [--exposure-ev <EV>] [--max-long-edge <pixels> | --full-resolution]
-       extents-cli save-recipe <image> [--recipe <recipe.json>] [--exposure-ev <EV>]
+#[path = "extents_cli/worker.rs"]
+mod worker;
 
-Uses the saved sidecar recipe (or defaults) unless --recipe supplies a complete
-recipe JSON document. --exposure-ev overrides exposure in the selected recipe.
+const USAGE: &str = "Usage: extents-cli render <image> --output <new.png> [--recipe <recipe.json>] [--exposure-ev <EV>] [--process-version <2|3>] [--max-long-edge <pixels> | --full-resolution]
+       extents-cli save-recipe <image> [--recipe <recipe.json>] [--exposure-ev <EV>] [--process-version <2|3>]
+       extents-cli worker <image>
+
+Uses the saved sidecar recipe (or defaults). --recipe replaces the numeric
+settings, with omitted numbers set to zero. An omitted white_balance retains
+the source's saved mode. A JSON null selects the legacy relative controls.
+--white-balance accepts a preset name (as_shot, auto, daylight, cloudy, shade,
+tungsten, fluorescent, flash), null, or a JSON object such as
+'{\"mode\":\"custom\",\"kelvin\":4600,\"tint\":12}'. Absolute modes supersede relative
+temperature and tint. Individual flags
+override only their named values. --exposure-ev is measured in stops.
+--contrast, --highlights, --shadows, --whites, --blacks, --temperature, --tint,
+--saturation and --vibrance range from -100 to 100. Zero is neutral. Temperature
+and tint start at the as-shot RAW or encoded raster white balance. Positive
+temperature adds warmth and positive tint adds magenta.
+The sidecar selects the process version even when a recipe is supplied. New
+images use version 3. --process-version 2|3 explicitly selects a version for
+this render or save. Version 1 is read as the equivalent version 2.
 
 render writes a new PNG without changing the source image or sidecar. Output is
 fitted to a 1600-pixel long edge by default. --full-resolution keeps the source
 dimensions; both modes currently return 8-bit sRGB pixels. Prints JSON metadata
 and timings to stdout. Existing output files are never overwritten.
+worker accepts newline-delimited JSON render requests on stdin and retains the
+decoded source between requests. render.recipe is an optional whole-recipe
+replacement, like --recipe. render.process_version overrides the saved version
+for one request. The worker exits on EOF and emits JSON to stdout.
 
-save-recipe requires --recipe or --exposure-ev and writes the image's sibling
-.exts sidecar using the existing atomic writer. It does not decode or render the
+save-recipe requires --recipe, an adjustment or --process-version. It writes the
+image's sibling .exts sidecar atomically. It does not decode or render the
 image, produce a PNG, or refresh an already-open desktop image. Prints the saved
 recipe and paths as JSON. Neither command opens a desktop window.";
 
 enum Arguments {
     Render(RenderArguments),
     SaveRecipe(RecipeArguments),
+    Worker(PathBuf),
 }
 
 struct RecipeArguments {
     source: PathBuf,
     recipe: Option<PathBuf>,
     exposure_ev: Option<f32>,
+    adjustments: Vec<(String, f32)>,
+    process_version: Option<ProcessVersion>,
+    white_balance: Option<Option<WhiteBalance>>,
 }
 
 struct RenderArguments {
@@ -51,12 +76,26 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
     if command == "--help" || command == "-h" {
         return Ok(None);
     }
+    if command == "worker" {
+        let source = args.next().context("worker requires a source image")?;
+        if source == "--help" || source == "-h" {
+            return Ok(None);
+        }
+        ensure!(
+            !source.to_string_lossy().starts_with('-') && args.next().is_none(),
+            "worker accepts exactly one source image"
+        );
+        return Ok(Some(Arguments::Worker(PathBuf::from(source))));
+    }
     ensure!(
         command == "render" || command == "save-recipe",
         "unknown command; use --help for usage"
     );
     let render = command == "render";
     let (mut source, mut output, mut recipe, mut exposure_ev) = (None, None, None, None);
+    let mut adjustments = Vec::<(String, f32)>::new();
+    let mut process_version = None;
+    let mut white_balance = None;
     let mut settings = RenderSettings::default();
     let mut explicit_size = false;
     while let Some(arg) = args.next() {
@@ -78,7 +117,21 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
             ensure!(
                 matches!(
                     name,
-                    "--output" | "--recipe" | "--exposure-ev" | "--max-long-edge"
+                    "--output"
+                        | "--recipe"
+                        | "--process-version"
+                        | "--white-balance"
+                        | "--exposure-ev"
+                        | "--max-long-edge"
+                        | "--contrast"
+                        | "--highlights"
+                        | "--shadows"
+                        | "--whites"
+                        | "--blacks"
+                        | "--temperature"
+                        | "--tint"
+                        | "--saturation"
+                        | "--vibrance"
                 ),
                 "unknown option: {name}"
             );
@@ -99,23 +152,64 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
                     ensure!(recipe.is_none(), "duplicate --recipe");
                     recipe = Some(PathBuf::from(value));
                 }
+                "--process-version" => {
+                    ensure!(process_version.is_none(), "duplicate --process-version");
+                    let Some(number) = value.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                        anyhow::bail!("--process-version requires an integer");
+                    };
+                    process_version = match ProcessVersion::try_from(number) {
+                        Ok(version) => Some(version),
+                        Err(error) => anyhow::bail!("{error}"),
+                    };
+                }
+                "--white-balance" => {
+                    ensure!(white_balance.is_none(), "duplicate --white-balance");
+                    let Some(setting) = value.to_str() else {
+                        anyhow::bail!("invalid white balance");
+                    };
+                    white_balance = match parse_white_balance(setting) {
+                        Ok(value) => Some(value),
+                        Err(error) => return Err(error),
+                    };
+                }
                 "--exposure-ev" => {
                     ensure!(exposure_ev.is_none(), "duplicate --exposure-ev");
                     let ev: f32 = match match value.to_str().context("exposure must be a number") {
                         Ok(value) => value,
-                        Err(error) => return Err(std::convert::From::from(error)),
+                        Err(error) => return Err(error.into()),
                     }
                     .parse()
                     .context("invalid exposure")
                     {
                         Ok(value) => value,
-                        Err(error) => return Err(std::convert::From::from(error)),
+                        Err(error) => return Err(error),
                     };
-                    match (EditRecipe { exposure_ev: ev }.validate()) {
-                        Ok(value) => value,
-                        Err(error) => return Err(std::convert::From::from(error)),
-                    };
+                    if let Err(error) = (EditRecipe {
+                        exposure_ev: ev,
+                        ..Default::default()
+                    })
+                    .validate()
+                    {
+                        return Err(error);
+                    }
                     exposure_ev = Some(ev);
+                }
+                "--contrast" | "--highlights" | "--shadows" | "--whites" | "--blacks"
+                | "--temperature" | "--tint" | "--saturation" | "--vibrance" => {
+                    ensure!(
+                        adjustments.iter().all(|(key, _)| key != name),
+                        "duplicate {name}"
+                    );
+                    let amount: f32 = value
+                        .to_str()
+                        .context("adjustment must be a number")?
+                        .parse()
+                        .with_context(|| format!("invalid {name}"))?;
+                    ensure!(
+                        amount.is_finite() && (-100.0..=100.0).contains(&amount),
+                        "{name} must be between -100 and 100"
+                    );
+                    adjustments.push((name.to_owned(), amount));
                 }
                 "--max-long-edge" => {
                     ensure!(render, "--max-long-edge is only supported by render");
@@ -152,11 +246,18 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
         },
         recipe,
         exposure_ev,
+        adjustments,
+        process_version,
+        white_balance,
     };
     if !render {
         ensure!(
-            edits.recipe.is_some() || edits.exposure_ev.is_some(),
-            "save-recipe requires --recipe or --exposure-ev"
+            edits.recipe.is_some()
+                || edits.exposure_ev.is_some()
+                || !edits.adjustments.is_empty()
+                || edits.process_version.is_some()
+                || edits.white_balance.is_some(),
+            "save-recipe requires a recipe, adjustment, white balance or process version"
         );
         return Ok(Some(Arguments::SaveRecipe(edits)));
     }
@@ -177,65 +278,146 @@ fn parse_arguments(args: impl IntoIterator<Item = OsString>) -> Result<Option<Ar
     })))
 }
 
-fn load_recipe(args: &RecipeArguments) -> Result<EditRecipe> {
-    let mut recipe: EditRecipe = if let Some(path) = &args.recipe {
-        match serde_json::from_slice(
-            &match std::fs::read(path).context("cannot read recipe JSON") {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            },
-        )
-        .context("invalid recipe JSON; expected an EditRecipe such as {\"exposure_ev\": 0.5}")
-        {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-    } else {
-        match load_sidecar(
-            match args
-                .source
-                .to_str()
-                .context("source path must be valid UTF-8")
-            {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            },
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-        .recipe()
-        .clone()
+fn load_source_sidecar(source: &Path) -> Result<Sidecar> {
+    let Some(path) = source.to_str() else {
+        anyhow::bail!("source path must be valid UTF-8");
     };
+    load_sidecar(path).map_err(Into::into)
+}
+
+fn parse_white_balance(setting: &str) -> Result<Option<WhiteBalance>> {
+    let setting = setting.trim();
+    let choice = if setting.starts_with('{') || setting == "null" {
+        serde_json::from_str(setting)
+    } else {
+        serde_json::from_value(serde_json::json!({"mode": setting}))
+    };
+    match choice {
+        Ok(selection) => Ok(selection),
+        Err(error) => Err(error).context("invalid --white-balance setting"),
+    }
+}
+
+/// An absent field preserves a saved WB choice. An explicit null restores the
+/// original relative temperature and tint behavior.
+fn replace_recipe(
+    mut recipe: EditRecipe,
+    has_white_balance: bool,
+    saved: &EditRecipe,
+) -> EditRecipe {
+    if !has_white_balance {
+        recipe.white_balance = saved.white_balance;
+    }
+    recipe
+}
+
+fn load_edited_sidecar(args: &RecipeArguments) -> Result<Sidecar> {
+    let mut sidecar = match load_source_sidecar(&args.source) {
+        Ok(sidecar) => sidecar,
+        Err(error) => return Err(error),
+    };
+    let mut recipe: EditRecipe = if let Some(path) = &args.recipe {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(error).context("cannot read recipe JSON"),
+        };
+        // Decode from the original bytes so duplicate recipe keys are rejected.
+        let recipe = match serde_json::from_slice(&bytes) {
+            Ok(recipe) => recipe,
+            Err(error) => return Err(error).context("invalid recipe JSON"),
+        };
+        let fields: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(fields) => fields,
+            Err(error) => return Err(error).context("invalid recipe JSON"),
+        };
+        replace_recipe(
+            recipe,
+            fields.get("white_balance").is_some(),
+            sidecar.recipe(),
+        )
+    } else {
+        sidecar.recipe().clone()
+    };
+    if let Some(white_balance) = args.white_balance {
+        recipe.white_balance = white_balance;
+    }
     if let Some(ev) = args.exposure_ev {
         recipe.exposure_ev = ev;
     }
-    match recipe.validate() {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-    Ok(recipe)
+    for (name, value) in &args.adjustments {
+        match name.as_str() {
+            "--contrast" => recipe.contrast = *value,
+            "--highlights" => recipe.highlights = *value,
+            "--shadows" => recipe.shadows = *value,
+            "--whites" => recipe.whites = *value,
+            "--blacks" => recipe.blacks = *value,
+            "--temperature" => recipe.temperature = *value,
+            "--tint" => recipe.tint = *value,
+            "--saturation" => recipe.saturation = *value,
+            "--vibrance" => recipe.vibrance = *value,
+            _ => unreachable!("validated adjustment"),
+        }
+    }
+    if let Err(error) = sidecar.set_recipe(recipe) {
+        return Err(error);
+    }
+    if let Some(version) = args.process_version {
+        sidecar.set_process_version(version);
+    }
+    Ok(sidecar)
 }
 
 fn render(args: RenderArguments) -> Result<serde_json::Value> {
+    if let Err(error) = validate_output_path(&args.output) {
+        return Err(error.into());
+    }
+    let sidecar = match load_edited_sidecar(&args.edits) {
+        Ok(sidecar) => sidecar,
+        Err(error) => return Err(error),
+    };
+    let mut image = match OffscreenImage::open_with_process_version(
+        &args.edits.source,
+        sidecar.process_version(),
+    ) {
+        Ok(image) => image,
+        Err(error) => return Err(error),
+    };
+    render_to_file(&mut image, &sidecar, &args.settings, &args.output)
+}
+
+fn validate_output_path(output: &std::path::Path) -> Result<()> {
     ensure!(
-        !match args.output.try_exists() {
+        output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+        "output must have a .png extension"
+    );
+    ensure!(
+        !match output.try_exists() {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+            Err(error) => return Err(error.into()),
         },
         "output already exists; choose a new PNG path"
     );
-    let recipe = match load_recipe(&args.edits) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-    let mut image = match OffscreenImage::open(&args.edits.source) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-    let rendered = match image.render(&recipe, &args.settings) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+    Ok(())
+}
+
+fn render_to_file(
+    image: &mut OffscreenImage,
+    sidecar: &Sidecar,
+    settings: &RenderSettings,
+    output: &std::path::Path,
+) -> Result<serde_json::Value> {
+    if let Err(error) = validate_output_path(output) {
+        return Err(error.into());
+    }
+    let rendered = match image.render_with_process_version(
+        sidecar.recipe(),
+        settings,
+        sidecar.process_version(),
+    ) {
+        Ok(rendered) => rendered,
+        Err(error) => return Err(error),
     };
     let start = Instant::now();
     let bytes = match rendered.png_bytes() {
@@ -247,24 +429,22 @@ fn render(args: RenderArguments) -> Result<serde_json::Value> {
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&args.output)
+        .open(output)
         .context("cannot create output PNG (existing files are not overwritten)")
     {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+        Ok(file) => file,
+        Err(error) => return Err(error),
     };
-    match file.write_all(&bytes) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-    match file.flush() {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
+    if let Err(error) = file.write_all(&bytes) {
+        return Err(error.into());
+    }
+    if let Err(error) = file.flush() {
+        return Err(error.into());
+    }
     let png_write_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let output = match args.output.canonicalize() {
+    let output = match output.canonicalize() {
         Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+        Err(error) => return Err(error.into()),
     };
     Ok(serde_json::json!({
         "render": rendered.metadata,
@@ -311,25 +491,18 @@ fn save_recipe(args: RecipeArguments) -> Result<serde_json::Value> {
 
     // Always load the current document, including when a complete recipe is
     // supplied, so a malformed existing sidecar cannot be silently replaced.
-    let mut sidecar = match load_sidecar(source_path) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+    let sidecar = match load_edited_sidecar(&args) {
+        Ok(sidecar) => sidecar,
+        Err(error) => return Err(error),
     };
-    match sidecar.set_recipe(match load_recipe(&args) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    }) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-    match save_sidecar(source_path, &sidecar) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
+    if let Err(error) = save_sidecar(source_path, &sidecar) {
+        return Err(error.into());
+    }
     Ok(serde_json::json!({
         "source": {"path": source},
         "recipe": sidecar.recipe(),
-        "sidecar": {"path": match sidecar_path.canonicalize() { Ok(value) => value, Err(error) => return Err(std::convert::From::from(error)), }},
+        "processVersion": sidecar.process_version(),
+        "sidecar": {"path": match sidecar_path.canonicalize() {Ok(value) => value, Err(error) => return Err(error.into()),}},
         "saved": true,
     }))
 }
@@ -345,12 +518,13 @@ fn run() -> Result<()> {
     let result = match args {
         Arguments::Render(args) => match render(args) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+            Err(error) => return Err(error.into()),
         },
         Arguments::SaveRecipe(args) => match save_recipe(args) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+            Err(error) => return Err(error.into()),
         },
+        Arguments::Worker(source) => return worker::run(source),
     };
     println!(
         "{}",
@@ -374,6 +548,7 @@ fn main() {
 mod tests {
     use super::*;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn parse(args: &[&str]) -> Result<Option<Arguments>> {
@@ -407,6 +582,22 @@ mod tests {
         };
         assert_eq!(args.edits.exposure_ev, Some(-1.25));
         assert_eq!(args.settings.size, RenderSize::Fit { max_long_edge: 800 });
+        Ok(())
+    }
+
+    #[test]
+    fn worker_requires_one_explicit_source_and_rejects_render_flags() -> Result<()> {
+        assert!(matches!(
+            parse(&["worker", "photo.CR3"])?,
+            Some(Arguments::Worker(_))
+        ));
+        for args in [
+            vec!["worker"],
+            vec!["worker", "a.CR3", "b.CR3"],
+            vec!["worker", "a.CR3", "--output", "image.png"],
+        ] {
+            assert!(parse(&args).is_err());
+        }
         Ok(())
     }
 
@@ -487,17 +678,14 @@ mod tests {
 
     impl Fixture {
         fn new() -> Result<Self> {
-            let unique = match SystemTime::now().duration_since(UNIX_EPOCH) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-            .as_nanos();
-            let directory = std::env::temp_dir()
-                .join(format!("extents-recipe-{}-{unique}", std::process::id()));
-            match std::fs::create_dir(&directory) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!(
+                "extents-recipe-{}-{unique}-{sequence}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&directory)?;
             Ok(Self(directory))
         }
     }
@@ -571,17 +759,9 @@ mod tests {
         assert_eq!(loaded.recipe().exposure_ev, -0.75);
 
         // The same recipe-selection path used by a fresh render picks up the save.
-        let render =
-            match parse_render(&["render", source.to_str().unwrap(), "--output", "unused.png"]) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
+        let render = parse_render(&["render", source.to_str().unwrap(), "--output", "unused.png"])?;
         assert_eq!(
-            match load_recipe(&render.edits) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-            .exposure_ev,
+            load_edited_sidecar(&render.edits)?.recipe().exposure_ev,
             -0.75
         );
         for _ in 0..2 {
@@ -649,7 +829,10 @@ mod tests {
         let recipe_json = fixture.0.join("invalid.json");
         for contents in [
             "not JSON",
-            "{}",
+            r#"{"exposure_ev":null}"#,
+            r#"{"exposure_ev":1,"exposure_ev":2}"#,
+            r#"{"white_balance":null,"white_balance":{"mode":"daylight"}}"#,
+            r#"{"exposur_ev":1}"#,
             r#"{"exposure_ev": 1000}"#,
             r#"{"exposure_ev": -1000}"#,
         ] {
@@ -701,5 +884,210 @@ mod tests {
             original
         );
         Ok(())
+    }
+
+    #[test]
+    fn basic_overrides_persist_a_complete_recipe_and_preserve_other_edits() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let source = fixture.0.join("source.CR3");
+        std::fs::write(&source, b"unchanged RAW")?;
+        let result = save(
+            &source,
+            &[
+                "--contrast",
+                "25",
+                "--highlights",
+                "-60",
+                "--shadows",
+                "70",
+                "--whites",
+                "-10",
+                "--blacks",
+                "5",
+                "--temperature",
+                "28.5",
+                "--tint",
+                "-16",
+                "--saturation",
+                "-25",
+                "--vibrance",
+                "35",
+            ],
+        )?;
+        let recipe: EditRecipe = serde_json::from_value(result["recipe"].clone())?;
+        assert_eq!(
+            recipe,
+            EditRecipe {
+                contrast: 25.0,
+                highlights: -60.0,
+                shadows: 70.0,
+                whites: -10.0,
+                blacks: 5.0,
+                temperature: 28.5,
+                tint: -16.0,
+                saturation: -25.0,
+                vibrance: 35.0,
+                ..Default::default()
+            }
+        );
+        save(&source, &["--contrast", "-20"])?;
+        let render = parse_render(&["render", source.to_str().unwrap(), "--output", "unused.png"])?;
+        assert_eq!(
+            load_edited_sidecar(&render.edits)?.recipe(),
+            &EditRecipe {
+                contrast: -20.0,
+                ..recipe.clone()
+            }
+        );
+        let supplied = fixture.0.join("recipe.json");
+        std::fs::write(&supplied, serde_json::to_vec(&recipe)?)?;
+        let result = save(
+            &source,
+            &["--recipe", supplied.to_str().unwrap(), "--shadows", "-30"],
+        )?;
+        assert_eq!(
+            serde_json::from_value::<EditRecipe>(result["recipe"].clone())?,
+            EditRecipe {
+                shadows: -30.0,
+                ..recipe
+            }
+        );
+        for field in [
+            "--contrast",
+            "--highlights",
+            "--shadows",
+            "--whites",
+            "--blacks",
+            "--temperature",
+            "--tint",
+            "--saturation",
+            "--vibrance",
+        ] {
+            for value in ["NaN", "inf", "-101", "101"] {
+                assert!(save(&source, &[field, value]).is_err());
+            }
+            assert!(save(&source, &[field, "1", field, "2"]).is_err());
+        }
+        assert_eq!(std::fs::read(&source)?, b"unchanged RAW");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_sidecars_upgrade_with_neutral_tones_and_future_versions_are_preserved() -> Result<()>
+    {
+        let fixture = Fixture::new()?;
+        let source = fixture.0.join("source.CR3");
+        std::fs::write(&source, b"unchanged RAW")?;
+        save(&source, &["--exposure-ev", "-0.75"])?;
+        let sidecar_path = source.with_extension("exts");
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&sidecar_path)?)?;
+        document["process_version"] = 1.into();
+        document["recipe"] = serde_json::json!({"exposure_ev":-0.75});
+        std::fs::write(&sidecar_path, serde_json::to_vec(&document)?)?;
+        let legacy = load_sidecar(source.to_str().unwrap())?;
+        assert_eq!(legacy.process_version(), ProcessVersion::V2);
+        assert_eq!(
+            legacy.recipe(),
+            &EditRecipe {
+                exposure_ev: -0.75,
+                ..Default::default()
+            }
+        );
+        save(&source, &["--shadows", "40"])?;
+        let current: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar_path)?)?;
+        assert_eq!(current["process_version"], 2);
+        assert_eq!(current["recipe"]["exposure_ev"], -0.75);
+        assert_eq!(current["recipe"]["shadows"], 40.0);
+        for key in ["version", "process_version"] {
+            let mut future = current.clone();
+            future[key] = 999.into();
+            let bytes = serde_json::to_vec(&future)?;
+            std::fs::write(&sidecar_path, &bytes)?;
+            assert!(save(&source, &["--contrast", "10"]).is_err());
+            if key == "version" {
+                let sidecar = serde_json::from_value(future)?;
+                assert!(save_sidecar(source.to_str().unwrap(), &sidecar).is_err());
+            } else {
+                assert!(serde_json::from_value::<Sidecar>(future).is_err());
+            }
+            assert_eq!(std::fs::read(&sidecar_path)?, bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn process_version_follows_the_source_until_explicitly_changed() {
+        let fixture = Fixture::new().expect("create fixture");
+        let source = fixture.0.join("source.CR3");
+        let recipe_file = fixture.0.join("edits.json");
+        std::fs::write(&source, b"unchanged RAW").expect("write fixture");
+        std::fs::write(&recipe_file, r#"{"blacks":50}"#).expect("write recipe");
+        let source_name = source.to_str().unwrap();
+        let recipe_name = recipe_file.to_str().unwrap();
+        let selection = |extra: &[&str]| {
+            let mut args = vec!["render", source_name, "--output", "unused.png"];
+            args.extend_from_slice(extra);
+            let render = parse_render(&args).expect("parse render arguments");
+            load_edited_sidecar(&render.edits).expect("load render settings")
+        };
+
+        assert_eq!(selection(&[]).process_version(), ProcessVersion::V3);
+        assert_eq!(
+            save(&source, &["--process-version", "2"]).unwrap()["processVersion"],
+            2
+        );
+        assert_eq!(
+            selection(&["--recipe", recipe_name]).process_version(),
+            ProcessVersion::V2
+        );
+        assert_eq!(
+            selection(&["--process-version", "3"]).process_version(),
+            ProcessVersion::V3
+        );
+        let saved = save(&source, &["--recipe", recipe_name]).unwrap();
+        assert_eq!(saved["processVersion"], 2);
+        assert_eq!(saved["recipe"]["blacks"], 50.0);
+        let migrated = save(&source, &["--process-version", "3"]).unwrap();
+        assert_eq!(migrated["recipe"], saved["recipe"]);
+        assert_eq!(selection(&[]).process_version(), ProcessVersion::V3);
+        for value in ["0", "4", "-1", "v3"] {
+            assert!(save(&source, &["--process-version", value]).is_err());
+        }
+    }
+
+    #[test]
+    fn absolute_white_balance_is_preserved_by_older_recipe_calls_and_can_be_cleared() {
+        let fixture = Fixture::new().unwrap();
+        let source = fixture.0.join("source.CR3");
+        let file = fixture.0.join("edits.json");
+        std::fs::write(&source, b"original").unwrap();
+        std::fs::write(&file, r#"{"shadows":18}"#).unwrap();
+        let custom = r#"{"mode":"custom","kelvin":4150,"tint":-9.5}"#;
+        assert!(parse_white_balance(r#"{"mode":"cloudy","mode":"shade"}"#).is_err());
+        let saved = save(&source, &["--white-balance", custom]).unwrap();
+        assert_eq!(saved["recipe"]["white_balance"]["kelvin"], 4150.0);
+        let older = save(&source, &["--recipe", file.to_str().unwrap()]).unwrap();
+        assert_eq!(
+            older["recipe"]["white_balance"],
+            saved["recipe"]["white_balance"]
+        );
+        assert_eq!(
+            save(&source, &["--white-balance", "cloudy"]).unwrap()["recipe"]["white_balance"]
+                ["mode"],
+            "cloudy"
+        );
+        assert!(save(
+            &source,
+            &[
+                "--white-balance",
+                r#"{"mode":"custom","kelvin":50001,"tint":0}"#
+            ]
+        )
+        .is_err());
+        std::fs::write(&file, r#"{"temperature":22,"white_balance":null}"#).unwrap();
+        let legacy = save(&source, &["--recipe", file.to_str().unwrap()]).unwrap();
+        assert!(legacy["recipe"]["white_balance"].is_null());
+        assert_eq!(legacy["recipe"]["temperature"], 22.0);
     }
 }

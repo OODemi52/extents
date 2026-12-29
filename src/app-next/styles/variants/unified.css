@@ -7,10 +7,10 @@
 }
 
 .next-app[data-shell="unified"] {
-  --next-chrome: #2b2b2b;
+  --next-chrome: #28292b;
   --next-surface: #191919;
   --next-text: #eeeef0;
-  --next-muted: #989ba0;
+  --next-muted: #a6a8ad;
   --next-window-radius: 16px;
   --next-footer-height: 44px;
   --next-inset-line: #111111;
@@ -69,15 +69,39 @@
   top: 0;
   bottom: 0;
   left: 12px;
-  width: min(280px, calc(50% - var(--next-search-width) / 2 - 24px));
+  width: min(440px, calc(50% - var(--next-search-width) / 2 - 24px));
   gap: 10px;
   overflow: hidden;
 }
 
 .next-app[data-shell="unified"] .next-titlebar-leading .next-folder-context {
-  flex: 1;
-  font-size: 11.5px;
-  font-weight: 600;
+  min-width: 0;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.next-app[data-shell="unified"] .next-titlebar-leading > [role="presentation"] {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.next-app[data-shell="unified"] .next-folder-name {
+  color: var(--next-text);
+  font-weight: 550;
+}
+
+.next-app[data-shell="unified"] .next-folder-context > svg {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  color: var(--next-muted);
+}
+
+.next-app[data-shell="unified"] .next-folder-parent + svg {
+  width: 11px;
+  height: 11px;
+  opacity: 0.72;
 }
 
 .next-app[data-shell="unified"] .next-library-toggle {
@@ -97,9 +121,9 @@
 
 .next-app[data-shell="unified"] .next-folder-picker {
   display: flex;
-  flex: 1;
   justify-content: flex-start;
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
   height: 34px;
   min-height: 34px;
@@ -142,7 +166,24 @@
   font-size: 13px;
 }
 
+.next-app[data-shell="unified"]
+  .next-command-field
+  [data-slot="input-group-prefix"] {
+  justify-content: flex-start;
+  margin-right: 7px;
+}
+
+.next-app[data-shell="unified"] .next-command-field [data-slot="chip"] {
+  height: 22px;
+  flex-shrink: 1;
+  min-width: 0;
+  background: #252629;
+  border-color: rgb(255 255 255 / 10%);
+  font-size: 11.5px;
+}
+
 .next-app[data-shell="unified"] .next-folder-parent {
+  flex-shrink: 2;
   color: var(--next-muted);
 }
 
@@ -356,6 +397,14 @@
   height: 28px;
   min-height: 28px;
   font-size: 12px;
+  font-weight: 500;
+}
+
+.next-app[data-shell="unified"]
+  .next-library-tree
+  li
+  > button[aria-current="page"] {
+  color: var(--next-text);
   font-weight: 600;
 }
 
@@ -371,8 +420,26 @@
   color: #d8d9dc;
 }
 
+.next-app[data-shell="unified"]
+  .next-library-tree
+  li
+  > button[aria-current]
+  > svg {
+  color: #eeeef0;
+}
+
+.next-app[data-shell="unified"]
+  .next-library-tree
+  li
+  > button:last-child
+  > svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.68;
+}
+
 .next-app[data-shell="unified"] .next-library-tree li > span.rounded-xl {
-  background: #353535;
+  background: #363739;
 }
 
 .next-app[data-shell="unified"] .next-tool-rail {
@@ -567,38 +634,77 @@ body:has(.next-app[data-shell="unified"]) .editor-tooltip {
   color: var(--next-muted);
 }
 
-.next-app[data-shell="unified"] .next-compact-sort-trigger:hover {
+.next-app[data-shell="unified"]
+  .next-compact-sort-trigger:is(:hover, [aria-expanded="true"]) {
   background: var(--next-hover);
   color: var(--next-text);
 }
 
-body:has(.next-app[data-shell="unified"]) .next-sort-popover {
-  font-family:
-    "Inter UI",
-    -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
-  background: #303030;
-  color: #eeeef0;
-}
-
-body:has(.next-app[data-shell="unified"]) .next-sort-popover .menu-item {
-  min-height: 30px;
-  border-radius: 6px;
+/* The dropdown portals live outside .next-app. */
+body:has(.next-app[data-shell="unified"]) .next-photo-menu {
+  background: #303134;
+  color: #e0e1e4;
+  border-color: rgb(255 255 255 / 9%);
+  box-shadow:
+    0 10px 26px rgb(0 0 0 / 30%),
+    0 1px 4px rgb(0 0 0 / 25%);
   font-size: 12px;
-  box-shadow: none;
+  font-weight: 500;
+  font-optical-sizing: auto;
 }
 
-body:has(.next-app[data-shell="unified"])
-  .next-sort-popover
-  .menu-item[data-focused="true"],
-body:has(.next-app[data-shell="unified"])
-  .next-sort-popover
-  .menu-item[data-focus="true"],
-body:has(.next-app[data-shell="unified"])
-  .next-sort-popover
-  .menu-item[data-hovered="true"] {
-  background: rgba(255, 255, 255, 0.075);
+.next-photo-menu [data-slot="header"] {
+  padding: 5px 8px 4px;
+  color: #aaadb4;
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.next-photo-menu :is(.menu-item, [role="option"]) {
+  padding: 5px 8px;
+  min-height: 30px;
+  gap: 9px;
+  font: inherit;
+  color: inherit;
+  box-shadow: none;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.next-photo-menu .menu-item {
+  border-radius: 6px;
+}
+
+.next-photo-menu .menu-item:has(.menu-item__indicator) {
+  padding-inline-end: 30px;
+}
+
+.next-photo-menu .menu-item__indicator {
+  inset-inline-start: auto;
+  inset-inline-end: 7px;
+  color: #f4f4f5;
+}
+
+.next-photo-menu [data-slot="label"] {
+  font: inherit;
+  color: inherit;
+}
+
+.next-photo-menu .menu-item[aria-checked="false"] > svg {
+  color: #b4b7be;
+}
+
+.next-photo-menu
+  :is(.menu-item, [role="option"]):is(:focus, [data-focused], [data-hovered]) {
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+
+.next-photo-menu [role="separator"] {
+  margin: 4px 6px;
+  width: auto;
+  background: rgb(255 255 255 / 9%);
 }
 
 .next-app[data-shell="unified"] .next-statusbar-center {
@@ -697,4 +803,83 @@ body:has(.next-app[data-shell="unified"])
   height: 20px;
   min-height: 20px;
   flex-basis: 20px;
+}
+
+/* HeroUI sets every small button glyph to 16px, including nested icons. */
+.next-app[data-shell="unified"]
+  :is(.next-titlebar, .next-statusbar)
+  .next-action:not(.next-clear-selection)
+  > svg,
+.next-app[data-shell="unified"] .next-open-folder > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.next-app[data-shell="unified"] .next-tool-rail .next-action > svg {
+  width: 20px;
+  height: 20px;
+}
+
+.next-app[data-shell="unified"]
+  .next-adjustment-content
+  .accordion__trigger
+  > span:first-child
+  > svg {
+  width: 15px;
+  height: 15px;
+  color: #b5b7bc;
+}
+
+.next-app[data-shell="unified"]
+  :is(.next-action, .next-compact-sort-trigger)[data-focus-visible] {
+  box-shadow: inset 0 0 0 1px var(--focus-border);
+}
+
+.next-app[data-shell="unified"]
+  :is(.scope-toolbar, .next-adjustment-content)
+  select {
+  appearance: none;
+  color-scheme: dark;
+  background-color: rgb(0 0 0 / 15%);
+  background-image:
+    linear-gradient(45deg, transparent 39%, #b5b7bc 40% 60%, transparent 61%),
+    linear-gradient(-45deg, transparent 39%, #b5b7bc 40% 60%, transparent 61%);
+  background-position:
+    right 10px center,
+    right 7px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  padding-inline: 6px 20px;
+  border: 1px solid rgb(255 255 255 / 9%);
+  color: #dedfe2;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.next-app[data-shell="unified"]
+  :is(.scope-toolbar, .next-adjustment-content)
+  select:enabled:is(:hover, :focus-visible) {
+  border-color: rgb(255 255 255 / 22%);
+  background-color: rgb(255 255 255 / 4%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .next-app[data-shell="unified"]
+    :is(.next-action, .next-compact-sort-trigger)
+    > svg {
+    transition: scale 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .next-app[data-shell="unified"]
+    :is(.next-action, .next-compact-sort-trigger)[data-pressed]
+    > svg {
+    scale: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .next-photo-menu :is(.menu-item, [role="option"]) {
+    transition: none;
+  }
 }

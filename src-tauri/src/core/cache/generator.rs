@@ -3,8 +3,10 @@ use crate::core::image::{
 };
 use fast_image_resize::ResizeAlg;
 use image::{self, codecs::jpeg::JpegEncoder, RgbImage, RgbaImage};
-use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -193,21 +195,38 @@ fn resize_image(
 }
 
 fn save_as_jpeg(path: &Path, image: &RgbaImage, quality: u8) -> Result<(), anyhow::Error> {
+    static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
     let rgb_image = rgba_to_rgb(image);
-
-    let file = match File::create(path) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+    let (temporary, file) = loop {
+        let id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_extension(format!("{}-{id}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
     };
-
-    let mut encoder = JpegEncoder::new_with_quality(file, quality);
-
-    match encoder.encode_image(&rgb_image) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
-    Ok(())
+    let result = (|| -> anyhow::Result<()> {
+        let mut writer = BufWriter::new(file);
+        if let Err(error) =
+            JpegEncoder::new_with_quality(&mut writer, quality).encode_image(&rgb_image)
+        {
+            return Err(error.into());
+        }
+        writer.flush()?;
+        drop(writer);
+        // Readers only see complete cached JPEGs, including when two previews finish together.
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
 fn rgba_to_rgb(image: &RgbaImage) -> RgbImage {

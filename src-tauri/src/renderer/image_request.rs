@@ -58,6 +58,11 @@ impl ImageRequest {
         self.active_request_id == Some(request_id)
     }
 
+    /// Identifies the most recent source load, including after its upload has finished.
+    pub(super) fn generation(&self) -> u64 {
+        self.request_counter
+    }
+
     /// Clears active request state and aborts any in-flight background load.
     pub(super) fn clear(&mut self) {
         if let Some(handle) = self.pending_load.take() {

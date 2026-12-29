@@ -4,14 +4,15 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use exif::{In, Reader, Tag};
-use image::{self, ImageReader, RgbaImage};
+use image::{self, DynamicImage, ImageReader, RgbaImage};
 use memmap2::MmapOptions;
 use rawler::imgop::develop::RawDevelop;
 use tokio::sync::Semaphore;
 
 use crate::core::image::orientation::{
-    apply_orientation, resolve_raster_file_orientation, resolve_raw_file_orientation, Orientation,
+    resolve_raster_file_orientation, resolve_raw_file_orientation,
 };
+use crate::core::image::source::decode_raster_preview;
 
 #[derive(Clone, Copy, Debug)]
 pub enum EmbeddedPreviewPolicy {
@@ -33,32 +34,11 @@ pub fn is_supported_raw_extension(path: &str) -> bool {
 }
 
 pub fn decode_full_image(path: &str) -> Result<(Vec<u8>, u32, u32)> {
-    let is_raw = is_supported_raw_extension(path);
-
-    let mut image = if is_raw {
-        match decode_raw_file(path) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-    } else {
-        match decode_raster_file(path) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-    };
-
-    if let Some(orientation) = match resolve_image_file_orientation(path, is_raw) {
+    let image = match decode_derived_image(path, EmbeddedPreviewPolicy::None) {
         Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    } {
-        image = match apply_orientation_to_rgba(image, orientation) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-    }
-
+        Err(error) => return Err(error.into()),
+    };
     let (width, height) = image.dimensions();
-
     Ok((image.into_raw(), width, height))
 }
 
@@ -66,32 +46,31 @@ pub fn decode_derived_image(
     path: &str,
     embedded_preview: EmbeddedPreviewPolicy,
 ) -> Result<RgbaImage> {
+    let is_raw = is_supported_raw_extension(path);
+    if !is_raw {
+        // An EXIF thumbnail may omit the raster's color profile or carry another rendering.
+        let reader = match ImageReader::open(path) {
+            Ok(value) => value,
+            Err(error) => return Err(error.into()),
+        }
+        .with_guessed_format()?;
+        let image = match decode_raster_preview(reader)
+            .with_context(|| format!("Failed to decode raster preview: {path}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(error.into()),
+        };
+        return orient_file_image(path, false, image);
+    }
     if matches!(embedded_preview, EmbeddedPreviewPolicy::None) {
-        let is_raw = is_supported_raw_extension(path);
-
-        let mut image = if is_raw {
+        return orient_file_image(
+            path,
+            true,
             match decode_raw_file(path) {
                 Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-        } else {
-            match decode_raster_file(path) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-        };
-
-        if let Some(orientation) = match resolve_image_file_orientation(path, is_raw) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        } {
-            image = match apply_orientation_to_rgba(image, orientation) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
-        }
-
-        return Ok(image);
+                Err(error) => return Err(error.into()),
+            },
+        );
     }
 
     let file = match File::open(path) {
@@ -113,46 +92,28 @@ pub fn decode_derived_image_prefetch(
     embedded_preview: EmbeddedPreviewPolicy,
     raw_fallback_limit: Option<std::sync::Arc<Semaphore>>,
 ) -> Result<Option<RgbaImage>> {
-    if matches!(embedded_preview, EmbeddedPreviewPolicy::None) {
-        let is_raw = is_supported_raw_extension(path);
-
-        let mut image = if is_raw {
-            match decode_raw_file(path) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-        } else {
-            match decode_raster_file(path) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-        };
-
-        if let Some(orientation) = match resolve_image_file_orientation(path, is_raw) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        } {
-            image = match apply_orientation_to_rgba(image, orientation) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            };
-        }
-
-        return Ok(Some(image));
+    let Some(limit) = raw_fallback_limit.filter(|_| {
+        is_supported_raw_extension(path) && !matches!(embedded_preview, EmbeddedPreviewPolicy::None)
+    }) else {
+        return decode_derived_image(path, embedded_preview).map(Some);
+    };
+    let file = File::open(path)?;
+    let mmap = unsafe { MmapOptions::new().map(&file)? };
+    if let Some(preview) = decode_embedded_preview(&mmap, embedded_preview) {
+        return orient_file_image(path, true, preview).map(Some);
     }
-
-    let file = match File::open(path) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
+    let Ok(_permit) = limit.try_acquire_owned() else {
+        return Ok(None);
     };
-    let mmap = unsafe {
-        match MmapOptions::new().map(&file) {
+    orient_file_image(
+        path,
+        true,
+        match decode_raw_file(path) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-    };
-
-    decode_derived_image_prefetch_buffer(path, &mmap, embedded_preview, raw_fallback_limit)
+            Err(error) => return Err(error.into()),
+        },
+    )
+    .map(Some)
 }
 
 pub fn decode_derived_image_buffer(
@@ -162,151 +123,41 @@ pub fn decode_derived_image_buffer(
 ) -> Result<RgbaImage> {
     let is_raw = is_supported_raw_extension(path);
 
-    let embedded_result = match embedded_preview {
-        EmbeddedPreviewPolicy::Any => decode_embedded_preview(bytes, None),
-        EmbeddedPreviewPolicy::MinSize(min_size) => decode_embedded_preview(bytes, Some(min_size)),
-        EmbeddedPreviewPolicy::None => None,
-    };
-
-    let mut image = if let Some(image_result) = embedded_result {
-        match image_result {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-    } else if is_raw {
-        match decode_raw_file(path) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+    let image = if is_raw {
+        match decode_embedded_preview(bytes, embedded_preview) {
+            Some(preview) => preview,
+            None => match decode_raw_file(path) {
+                Ok(value) => value,
+                Err(error) => return Err(error.into()),
+            },
         }
     } else {
-        match decode_raster_buffer(bytes) {
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        match decode_raster_preview(reader) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+            Err(error) => return Err(error.into()),
         }
     };
-
-    if let Some(orientation) = match resolve_image_file_orientation(path, is_raw) {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    } {
-        image = match apply_orientation_to_rgba(image, orientation) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-    }
-
-    Ok(image)
+    orient_file_image(path, is_raw, image)
 }
 
-fn decode_derived_image_prefetch_buffer(
-    path: &str,
-    bytes: &[u8],
-    embedded_preview: EmbeddedPreviewPolicy,
-    raw_fallback_limit: Option<std::sync::Arc<Semaphore>>,
-) -> Result<Option<RgbaImage>> {
-    let is_raw = is_supported_raw_extension(path);
-
-    let embedded_result = match embedded_preview {
-        EmbeddedPreviewPolicy::Any => decode_embedded_preview(bytes, None),
-        EmbeddedPreviewPolicy::MinSize(min_size) => decode_embedded_preview(bytes, Some(min_size)),
-        EmbeddedPreviewPolicy::None => None,
-    };
-
-    let image = if let Some(image_result) = embedded_result {
-        Some(match image_result {
+fn orient_file_image(path: &str, is_raw: bool, image: RgbaImage) -> Result<RgbaImage> {
+    let orientation = if is_raw {
+        match resolve_raw_file_orientation(path) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        })
-    } else if is_raw {
-        if let Some(semaphore) = raw_fallback_limit {
-            let _permit = match semaphore.try_acquire_owned() {
-                Ok(permit) => permit,
-                Err(_) => return Ok(None),
-            };
-
-            Some(match decode_raw_file(path) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            })
-        } else {
-            Some(match decode_raw_file(path) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            })
+            Err(error) => return Err(error.into()),
         }
     } else {
-        Some(match decode_raster_buffer(bytes) {
+        match resolve_raster_file_orientation(path) {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        })
+            Err(error) => return Err(error.into()),
+        }
     };
-
-    if let Some(image) = image {
-        let image = if let Some(orientation) = match resolve_image_file_orientation(path, is_raw) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        } {
-            match apply_orientation_to_rgba(image, orientation) {
-                Ok(value) => value,
-                Err(error) => return Err(std::convert::From::from(error)),
-            }
-        } else {
-            image
-        };
-
-        Ok(Some(image))
-    } else {
-        Ok(None)
+    let mut image = DynamicImage::ImageRgba8(image);
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation.for_image());
     }
-}
-
-fn decode_raster_file(path: &str) -> Result<RgbaImage> {
-    let image = match image::open(path).with_context(|| format!("Failed to decode image: {}", path))
-    {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
     Ok(image.into_rgba8())
-}
-
-fn decode_raster_buffer(bytes: &[u8]) -> Result<RgbaImage> {
-    let cursor = Cursor::new(bytes);
-    let reader = match ImageReader::new(cursor).with_guessed_format() {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
-    Ok(match reader.decode() {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    }
-    .to_rgba8())
-}
-
-fn resolve_image_file_orientation(path: &str, is_raw: bool) -> Result<Option<Orientation>> {
-    if is_raw {
-        resolve_raw_file_orientation(path)
-    } else {
-        resolve_raster_file_orientation(path)
-    }
-}
-
-fn apply_orientation_to_rgba(image: RgbaImage, orientation: Orientation) -> Result<RgbaImage> {
-    let (width, height) = image.dimensions();
-    let pixels: Vec<_> = image.pixels().copied().collect();
-
-    let (oriented_pixels, oriented_width, oriented_height) =
-        match apply_orientation(pixels, width, height, orientation) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-
-    Ok(RgbaImage::from_fn(
-        oriented_width,
-        oriented_height,
-        |x, y| oriented_pixels[((y * oriented_width) + x) as usize],
-    ))
 }
 
 fn decode_raw_file(path: &str) -> Result<RgbaImage> {
@@ -340,7 +191,12 @@ fn decode_raw_file(path: &str) -> Result<RgbaImage> {
     Ok(dynamic_image.into_rgba8())
 }
 
-fn decode_embedded_preview(bytes: &[u8], minimum_size: Option<u32>) -> Option<Result<RgbaImage>> {
+fn decode_embedded_preview(bytes: &[u8], policy: EmbeddedPreviewPolicy) -> Option<RgbaImage> {
+    let minimum_size = match policy {
+        EmbeddedPreviewPolicy::None => return None,
+        EmbeddedPreviewPolicy::Any => 0,
+        EmbeddedPreviewPolicy::MinSize(size) => size,
+    };
     let mut cursor = Cursor::new(bytes);
 
     let preview_bytes = match match Reader::new().read_from_container(&mut cursor) {
@@ -356,10 +212,8 @@ fn decode_embedded_preview(bytes: &[u8], minimum_size: Option<u32>) -> Option<Re
         Err(_) => return None,
     };
 
-    let minimum_size = minimum_size.unwrap_or(0);
-
     if embedded_image.width() >= minimum_size || embedded_image.height() >= minimum_size {
-        Some(Ok(embedded_image))
+        Some(embedded_image)
     } else {
         None
     }

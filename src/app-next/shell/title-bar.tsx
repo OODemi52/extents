@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Button } from "@heroui/react";
-import { FunnelIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { FunnelSimpleIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 
 import { ActionButton } from "../components/action-button";
 import { FolderContext } from "../components/folder-context";
@@ -76,7 +76,7 @@ export const ShellTitleBar = memo(function ShellTitleBar({
               label={filtersOpen ? "Hide filters" : "Show filters"}
               onPress={toggleFilters}
             >
-              <FunnelIcon size={18} />
+              <FunnelSimpleIcon size={18} />
             </ActionButton>
           </div>
         </div>

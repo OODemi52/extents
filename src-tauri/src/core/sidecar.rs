@@ -1,4 +1,4 @@
-use crate::core::editing::EditRecipe;
+use crate::core::editing::{EditRecipe, ProcessVersion};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
@@ -9,14 +9,13 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 const SIDECAR_VERSION: u32 = 1;
-const PROCESS_VERSION: u32 = 1;
 const SIDECAR_EXTENSION: &str = "exts";
 
 /// Versioned app sidecar schema persisted next to an image file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sidecar {
     version: u32,
-    process_version: u32,
+    process_version: ProcessVersion,
     updated_at: String,
     app: SidecarAppInfo,
     source: SidecarSourceInfo,
@@ -39,6 +38,10 @@ struct SidecarSourceInfo {
 /// Errors that can occur when loading or saving Extents sidecar files.
 #[derive(Debug)]
 pub enum SidecarError {
+    InvalidDocument {
+        path: PathBuf,
+        reason: String,
+    },
     InvalidSourcePath {
         path: String,
         reason: String,
@@ -69,6 +72,9 @@ pub enum SidecarError {
 impl Display for SidecarError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            SidecarError::InvalidDocument { path, reason } => {
+                write!(f, "invalid sidecar {}: {}", path.display(), reason)
+            }
             SidecarError::InvalidSourcePath { path, reason } => {
                 write!(f, "invalid source path {}: {}", path, reason)
             }
@@ -103,6 +109,7 @@ impl Display for SidecarError {
 impl Error for SidecarError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            SidecarError::InvalidDocument { .. } => None,
             SidecarError::InvalidSourcePath { .. } => None,
             SidecarError::ReadFailed { source, .. } => Some(source),
             SidecarError::ParseFailed { source, .. } => Some(source),
@@ -114,9 +121,34 @@ impl Error for SidecarError {
 }
 
 impl Sidecar {
+    pub(crate) fn validate(&self, path: &str) -> Result<(), SidecarError> {
+        let invalid = |reason| SidecarError::InvalidDocument {
+            path: PathBuf::from(path),
+            reason,
+        };
+        if self.version != SIDECAR_VERSION {
+            return Err(invalid(format!(
+                "unsupported sidecar schema version {}",
+                self.version
+            )));
+        }
+        self.recipe
+            .validate()
+            .map_err(|error| invalid(error.to_string()))
+    }
+
     /// Returns the persisted edit recipe embedded in this sidecar document.
     pub fn recipe(&self) -> &EditRecipe {
         &self.recipe
+    }
+
+    pub fn process_version(&self) -> ProcessVersion {
+        self.process_version
+    }
+
+    /// Switches the processing math only when the caller explicitly requests it.
+    pub fn set_process_version(&mut self, version: ProcessVersion) {
+        self.process_version = version;
     }
 
     /// Replaces editing parameters while leaving save-managed metadata intact.
@@ -138,7 +170,7 @@ impl Sidecar {
 
         Ok(Self {
             version: SIDECAR_VERSION,
-            process_version: PROCESS_VERSION,
+            process_version: ProcessVersion::default(),
             updated_at,
             app: SidecarAppInfo {
                 name: env!("CARGO_PKG_NAME").to_string(),
@@ -160,7 +192,7 @@ impl Sidecar {
 
         Ok(Self {
             version: SIDECAR_VERSION,
-            process_version: PROCESS_VERSION,
+            process_version: self.process_version,
             updated_at,
             app: SidecarAppInfo {
                 name: env!("CARGO_PKG_NAME").to_string(),
@@ -207,11 +239,17 @@ pub fn load_sidecar(path: &str) -> Result<Sidecar, SidecarError> {
         }
     };
 
+    if let Err(error) = sidecar.validate(path) {
+        return Err(error);
+    }
     Ok(sidecar)
 }
 
 /// Saves a sidecar document to a sibling `.exts` file using an atomic write.
 pub fn save_sidecar(path: &str, sidecar: &Sidecar) -> Result<(), SidecarError> {
+    if let Err(error) = sidecar.validate(path) {
+        return Err(error);
+    }
     let sidecar_path = match sidecar_path_for_image(path) {
         Ok(sidecar_path) => sidecar_path,
         Err(error) => return Err(error),

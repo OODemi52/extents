@@ -1,7 +1,14 @@
 import { FileAnnotation, FlagEntry, RatingEntry } from "./file-annotations";
 import { ImageExifEntry } from "./exif";
 import { HistogramData } from "./histogram";
-import { InspectionSnapshot } from "./inspection";
+import {
+  DisplayScope,
+  DisplayScopeRequest,
+  GamutScope,
+  GamutScopeRequest,
+  InspectionSnapshot,
+  WhiteBalanceInspection,
+} from "./inspection";
 import {
   CaptureInspectionCheckpointArtifactRequest,
   CreateInspectionCheckpointSetRequest,
@@ -10,9 +17,14 @@ import {
 } from "./inspection-checkpoint";
 import { TreeNode } from "./file-system";
 import { CacheType } from "./settings";
-import { Sidecar } from "./sidecar";
+import { EditRecipe, Sidecar, WhiteBalance } from "./sidecar";
 
 export interface CommandArgs {
+  get_display_scope: DisplayScopeRequest & { packed?: boolean };
+  get_gamut_scope: GamutScopeRequest & { packed?: boolean };
+  get_source_white_balance: { path: string; recipe: EditRecipe };
+  set_clipping_preview: { shadows: boolean; highlights: boolean };
+  pick_white_balance: { path: string; x: number; y: number };
   get_home_dir: null;
   get_children_dir_paths: { rootDirPath: string | null; scanLevel: number };
   get_thumbnail: { path: string };
@@ -24,6 +36,7 @@ export interface CommandArgs {
   resize_surface: { width: number; height: number };
   load_image: {
     path: string;
+    sidecar?: Sidecar;
     previewPath?: string | null;
     viewportX: number;
     viewportY: number;
@@ -78,10 +91,15 @@ export interface CommandArgs {
   clear_cache: { cacheType: CacheType };
   load_sidecar: { path: string };
   save_sidecar: { path: string; sidecar: Sidecar };
-  sync_sidecar: { sidecar: Sidecar };
+  sync_sidecar: { path?: string; sidecar: Sidecar };
 }
 
 export interface CommandReturn {
+  get_display_scope: ArrayBuffer | number[] | DisplayScope | null;
+  get_gamut_scope: ArrayBuffer | number[] | GamutScope | null;
+  get_source_white_balance: WhiteBalanceInspection | null;
+  set_clipping_preview: void;
+  pick_white_balance: WhiteBalance;
   get_home_dir: string;
   get_children_dir_paths: TreeNode[];
   get_thumbnail: string;

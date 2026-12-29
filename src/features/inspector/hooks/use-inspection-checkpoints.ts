@@ -3,6 +3,7 @@ import type { CaptureInspectionCheckpointVariant } from "@/types/inspection-chec
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { DEFAULT_EDIT_RECIPE } from "@/types/sidecar";
 import { api } from "@/services/api";
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { useInspectionWorkspaceStore } from "@/features/inspector/store/inspection-workspace-store";
@@ -11,7 +12,7 @@ import { useImageTransformStore } from "@/store/transform-store";
 import { useLayoutStore } from "@/store/layout-store";
 
 const DEFAULT_RECIPE: EditRecipe = {
-  exposure_ev: 0,
+  ...DEFAULT_EDIT_RECIPE,
 };
 
 const EXPOSURE_REFERENCE_VALUES = [-2, -1, 0, 1, 2];

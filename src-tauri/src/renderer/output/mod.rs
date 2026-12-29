@@ -5,7 +5,7 @@ mod downsample;
 mod readback;
 
 use anyhow::{ensure, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(in crate::renderer) use capture::read_output_image;
 
@@ -13,11 +13,12 @@ pub(in crate::renderer) use capture::read_output_image;
 pub const DEFAULT_PREVIEW_LONG_EDGE: u32 = 1600;
 
 /// Selects the size of the returned image; source development remains full-size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "mode",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum RenderSize {
     Full,
@@ -26,8 +27,8 @@ pub enum RenderSize {
 
 /// Output settings for the current RGBA8 sRGB readback path.
 /// Color-space and bit-depth choices can be added when those paths are supported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderSettings {
     pub size: RenderSize,
 }
@@ -43,7 +44,7 @@ impl Default for RenderSettings {
 }
 
 impl RenderSettings {
-    pub(in crate::renderer) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if let RenderSize::Fit { max_long_edge } = self.size {
             ensure!(
                 max_long_edge > 0,
@@ -124,6 +125,27 @@ mod tests {
             size: RenderSize::Fit { max_long_edge: 0 }
         }
         .validate()
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn settings_round_trip_and_reject_unsupported_output_options() -> Result<()> {
+        for size in [
+            RenderSize::Full,
+            RenderSize::Fit {
+                max_long_edge: 1000,
+            },
+        ] {
+            let settings = RenderSettings { size };
+            assert_eq!(
+                serde_json::from_value::<RenderSettings>(serde_json::to_value(settings)?)?,
+                settings
+            );
+        }
+        assert!(serde_json::from_str::<RenderSettings>(
+            r#"{"size":{"mode":"full"},"bitDepth":16}"#
+        )
         .is_err());
         Ok(())
     }

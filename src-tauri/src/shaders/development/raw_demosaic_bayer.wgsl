@@ -385,6 +385,28 @@ fn dual_demosaic_raw_bayer_2x2(pixel: vec2<i32>) -> vec3<f32> {
   return smooth_color + ((rcd_color - smooth_color) * detail_mask);
 }
 
+// A measured site keeps its own clipping confidence. For missing colors use
+// the adjacent sites of that color, so a demosaic overshoot on its own cannot
+// trigger recovery. At the sensor border count only sites present in the image.
+fn channel_clipping(pixel: vec2<i32>) -> vec3<f32> {
+  let bounds = vec2<i32>(textureDimensions(source_texture));
+  var sums = vec3<f32>(0.0);
+  var counts = vec3<f32>(0.0);
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let site = pixel + vec2<i32>(x, y);
+      if (all(site >= vec2<i32>(0)) && all(site < bounds)) {
+        let color = raw_cfa_color_at(site);
+        sums[color] += textureLoad(source_texture, site, 0).g;
+        counts[color] += 1.0;
+      }
+    }
+  }
+  var confidence = sums / max(counts, vec3<f32>(1.0));
+  confidence[raw_cfa_color_at(pixel)] = textureLoad(source_texture, pixel, 0).g;
+  return confidence;
+}
+
 @compute @workgroup_size(16, 16)
 fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   let output_size = textureDimensions(output_texture);
@@ -396,5 +418,13 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
   let pixel = vec2<i32>(i32(global_id.x), i32(global_id.y));
   let camera_color = max(dual_demosaic_raw_bayer_2x2(pixel), vec3<f32>(0.0, 0.0, 0.0));
 
-  textureStore(output_texture, pixel, vec4<f32>(camera_color, 1.0));
+  var metadata = 1.0;
+  if (development_parameters.process_version >= 3u) {
+    metadata = 0.0;
+    if (max(max(camera_color.r, camera_color.g), camera_color.b) >= 0.965) {
+      // Three bytes fit exactly in the unused f32 component of camera RGB.
+      metadata = f32(pack4x8unorm(vec4<f32>(channel_clipping(pixel), 0.0)));
+    }
+  }
+  textureStore(output_texture, pixel, vec4<f32>(camera_color, metadata));
 }

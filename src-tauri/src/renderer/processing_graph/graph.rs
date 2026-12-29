@@ -1,3 +1,16 @@
+#[path = "display_scope.rs"]
+mod display_scope;
+#[path = "gamut_scope.rs"]
+mod gamut_scope;
+#[path = "scope_readback.rs"]
+mod scope_readback;
+#[path = "white_balance_picker.rs"]
+mod white_balance_picker;
+
+use display_scope::{DisplayScopePipelines, DisplayScopeReducer};
+use gamut_scope::GamutSampler;
+pub(in crate::renderer) use scope_readback::PendingScope;
+
 use super::super::inspection::{capture_output_png, TextureInspection, TextureResourceInspection};
 use super::super::output::{read_output_image, RenderSettings};
 use super::super::texture::ImageTexture;
@@ -5,11 +18,15 @@ use super::parameters::{
     AdjustmentParameters, AdjustmentParametersBuffer, DevelopmentParameters,
     DevelopmentParametersBuffer, OutputTransformParameters, OutputTransformParametersBuffer,
 };
-use super::stages::{AdjustmentStage, DevelopmentStage, OutputTransformStage};
-use crate::renderer::input::{DevelopmentSource, Input};
+use super::stages::{AdjustmentStage, DevelopmentStage, OutputTransformStage, TonalGuidance};
+use crate::core::editing::{EditRecipe, ProcessVersion};
+use crate::renderer::input::{DevelopmentSource, Input, OutputTransformSettings};
+use crate::renderer::inspection::DisplayScopeKind;
 use anyhow::Result;
 use image::RgbaImage;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// GPU-side image processing graph for the active renderer image.
 ///
@@ -26,6 +43,14 @@ pub(in crate::renderer) struct ImageProcessingGraph {
     development_stage: DevelopmentStage,
     adjustment_stage: AdjustmentStage,
     output_transform_stage: OutputTransformStage,
+    gamut_sampler: Arc<OnceLock<GamutSampler>>,
+    display_scope_pipelines: Arc<DisplayScopePipelines>,
+    display_scopes: HashMap<DisplayScopeKind, DisplayScopeReducer>,
+    guidance: TonalGuidance,
+    guidance_ready: bool,
+    recipe: EditRecipe,
+    process_version: ProcessVersion,
+    output_transform: OutputTransformSettings,
 }
 
 impl ImageProcessingGraph {
@@ -41,16 +66,18 @@ impl ImageProcessingGraph {
         let development_stage = DevelopmentStage::new(
             device,
             queue,
-            DevelopmentSource::RasterSrgb,
+            DevelopmentSource::Raster(crate::core::image::source::RasterEncoding::Srgb),
             source_texture.view(),
             development_output_texture.view(),
             development_parameters_buffer.as_entire_binding(),
         );
+        let guidance = TonalGuidance::new(device, queue, development_output_texture.view());
         let adjustment_stage = AdjustmentStage::new(
             device,
             development_output_texture.view(),
             adjustment_output_texture.view(),
             adjustment_parameters_buffer.as_entire_binding(),
+            guidance.view(),
         );
         let output_transform_stage = OutputTransformStage::new(
             device,
@@ -70,7 +97,53 @@ impl ImageProcessingGraph {
             development_stage,
             adjustment_stage,
             output_transform_stage,
+            gamut_sampler: Arc::default(),
+            display_scope_pipelines: Arc::default(),
+            display_scopes: HashMap::new(),
+            guidance,
+            guidance_ready: false,
+            recipe: EditRecipe::default(),
+            process_version: ProcessVersion::default(),
+            output_transform: OutputTransformSettings::direct_sdr(),
         }
+    }
+
+    /// Detached preparation lets Metal compile without holding the live renderer mutex.
+    pub(in crate::renderer) fn cold_scope(
+        &self,
+        device: &wgpu::Device,
+        kind: Option<DisplayScopeKind>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        match kind {
+            Some(kind) if self.display_scope_pipelines.for_kind(kind).get().is_none() => {
+                let pipelines = self.display_scope_pipelines.clone();
+                let device = device.clone();
+                Some(Box::new(move || {
+                    pipelines.get(&device, kind);
+                }))
+            }
+            None if self.gamut_sampler.get().is_none() => {
+                let sampler = self.gamut_sampler.clone();
+                let device = device.clone();
+                Some(Box::new(move || {
+                    sampler.get_or_init(|| GamutSampler::new(&device));
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Install the selected edits before any development or display pass of a new source.
+    pub(in crate::renderer) fn set_input_with_recipe(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input: &Input,
+        recipe: &EditRecipe,
+        version: ProcessVersion,
+    ) {
+        self.recipe.clone_from(recipe);
+        self.set_input(device, queue, input, version);
     }
 
     /// Applies the same source and output settings for desktop and offscreen use.
@@ -79,14 +152,11 @@ impl ImageProcessingGraph {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input: &Input,
+        process_version: ProcessVersion,
     ) {
-        let output = input.output_transform();
-        self.update_output_transform(
-            device,
-            queue,
-            output.display_intent().graph_value(),
-            output.base_exposure_ev(),
-        );
+        self.process_version = process_version;
+        self.output_transform = input.output_transform();
+        self.configure_output_transform(queue);
         let image = input.image();
         let dimensions = image.dimensions();
         self.upload_source_image(
@@ -113,8 +183,12 @@ impl ImageProcessingGraph {
     ) {
         self.source_texture
             .update(device, queue, texels, width, height);
-        self.development_parameters_buffer
-            .update(queue, development_parameters);
+        self.development_parameters_buffer.set_source(
+            queue,
+            development_parameters,
+            self.process_version,
+            &self.recipe,
+        );
         self.development_output_texture
             .resize_empty(device, width, height);
         self.adjustment_output_texture
@@ -124,20 +198,79 @@ impl ImageProcessingGraph {
         self.run_full_graph(device, queue);
     }
 
-    /// Updates graph-owned adjustment parameters and reruns the current graph.
-    pub(in crate::renderer) fn update_adjustments(
+    pub(in crate::renderer) fn process_version(&self) -> ProcessVersion {
+        self.process_version
+    }
+
+    pub(in crate::renderer) fn base_exposure_ev(&self) -> f32 {
+        self.output_transform.base_exposure_ev(self.process_version)
+    }
+
+    pub(in crate::renderer) fn camera_white_balance(&self) -> Option<[f32; 3]> {
+        self.development_parameters_buffer.camera_white_balance()
+    }
+
+    pub(in crate::renderer) fn white_balance_inspection(
+        &self,
+    ) -> crate::core::editing::WhiteBalanceInspection {
+        self.inspect_white_balance(&self.recipe)
+    }
+
+    pub(in crate::renderer) fn inspect_white_balance(
+        &self,
+        recipe: &EditRecipe,
+    ) -> crate::core::editing::WhiteBalanceInspection {
+        self.development_parameters_buffer
+            .inspect_white_balance(recipe)
+    }
+
+    pub(in crate::renderer) fn solve_white_balance_sample(
+        &self,
+        rgb: [f32; 3],
+    ) -> Result<crate::core::editing::WhiteBalance> {
+        self.development_parameters_buffer
+            .solve_white_balance_sample(rgb)
+    }
+
+    /// Applies a recipe and its process version together, including on retained images.
+    pub(in crate::renderer) fn set_recipe(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        exposure_ev: f32,
+        recipe: &EditRecipe,
+        version: ProcessVersion,
     ) {
-        let parameters = AdjustmentParameters::from_exposure_ev(exposure_ev);
-
-        self.adjustment_parameters_buffer.update(queue, parameters);
+        let white_changed = self.recipe.white_balance != recipe.white_balance
+            || (recipe.white_balance.is_none()
+                && (self.recipe.temperature != recipe.temperature
+                    || self.recipe.tint != recipe.tint));
+        let raw_version_changed = self.process_version != version
+            && self.development_stage.development_source() == DevelopmentSource::RawBayer2x2;
+        self.recipe = recipe.clone();
+        self.process_version = version;
+        let adjustments_changed = self.configure_output_transform(queue);
+        if white_changed || raw_version_changed {
+            self.development_parameters_buffer
+                .update(queue, version, recipe);
+            if raw_version_changed {
+                self.run_full_graph(device, queue);
+                return;
+            }
+            self.guidance_ready = false;
+            self.development_stage.run_color(
+                device,
+                queue,
+                self.development_output_texture.width(),
+                self.development_output_texture.height(),
+            );
+        } else if !adjustments_changed {
+            self.run_output_transform(device, queue);
+            return;
+        }
         self.run_from_adjustments(device, queue);
     }
 
-    /// Updates graph-owned output parameters and reruns the output transform stage.
+    #[cfg(test)]
     pub(in crate::renderer) fn update_output_transform(
         &mut self,
         device: &wgpu::Device,
@@ -145,12 +278,35 @@ impl ImageProcessingGraph {
         display_intent: u32,
         base_exposure_ev: f32,
     ) {
-        let parameters =
-            OutputTransformParameters::from_output_transform(display_intent, base_exposure_ev);
+        use crate::renderer::input::DisplayIntent;
+        let intent = match display_intent {
+            0 => DisplayIntent::DirectSdr,
+            1 => DisplayIntent::ToneMapToSdr,
+            _ => panic!("unknown test display intent"),
+        };
+        self.output_transform = OutputTransformSettings::fixed(intent, base_exposure_ev);
+        if self.configure_output_transform(queue) {
+            self.run_from_adjustments(device, queue);
+        } else {
+            self.run_output_transform(device, queue);
+        }
+    }
+
+    fn configure_output_transform(&mut self, queue: &wgpu::Queue) -> bool {
+        let base_exposure_ev = self.base_exposure_ev();
+        let parameters = OutputTransformParameters::from_output_transform(
+            self.output_transform.display_intent().graph_value(),
+            base_exposure_ev,
+            self.process_version,
+            &self.recipe,
+        );
 
         self.output_transform_parameters_buffer
             .update(queue, parameters);
-        self.run_output_transform(device, queue);
+        self.adjustment_parameters_buffer.update(
+            queue,
+            AdjustmentParameters::from_recipe(&self.recipe, base_exposure_ev, self.process_version),
+        )
     }
 
     /// Returns the current graph output view used by the display resources.
@@ -244,6 +400,7 @@ impl ImageProcessingGraph {
             self.development_output_texture.view(),
             self.adjustment_output_texture.view(),
             self.adjustment_parameters_buffer.as_entire_binding(),
+            self.guidance.view(),
         );
         self.output_transform_stage.rebind(
             device,
@@ -253,7 +410,8 @@ impl ImageProcessingGraph {
         );
     }
 
-    fn run_full_graph(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn run_full_graph(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.guidance_ready = false;
         self.development_stage.run(
             device,
             queue,
@@ -263,7 +421,25 @@ impl ImageProcessingGraph {
         self.run_from_adjustments(device, queue);
     }
 
-    fn run_from_adjustments(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn run_from_adjustments(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.recipe.needs_tonal_guidance() && !self.guidance_ready {
+            self.guidance.prepare(
+                device,
+                queue,
+                self.development_output_texture.view(),
+                self.development_output_texture.width(),
+                self.development_output_texture.height(),
+            );
+            self.guidance.run(device, queue);
+            self.adjustment_stage.rebind(
+                device,
+                self.development_output_texture.view(),
+                self.adjustment_output_texture.view(),
+                self.adjustment_parameters_buffer.as_entire_binding(),
+                self.guidance.view(),
+            );
+            self.guidance_ready = true;
+        }
         self.adjustment_stage.run(
             device,
             queue,
@@ -291,3 +467,31 @@ fn texture_resource_inspection(texture: &ImageTexture) -> TextureResourceInspect
         texture.height(),
     )
 }
+
+#[cfg(test)]
+#[path = "display_scope_tests.rs"]
+mod display_scope_tests;
+
+#[cfg(test)]
+#[path = "gamut_scope_tests.rs"]
+mod gamut_scope_tests;
+
+#[cfg(test)]
+#[path = "tonal_tests.rs"]
+mod tonal_tests;
+
+#[cfg(test)]
+#[path = "process_version_tests.rs"]
+mod process_version_tests;
+
+#[cfg(test)]
+#[path = "raw_development_tests.rs"]
+mod raw_development_tests;
+
+#[cfg(test)]
+#[path = "white_balance_tests.rs"]
+mod white_balance_tests;
+
+#[cfg(test)]
+#[path = "raster_icc_tests.rs"]
+mod raster_icc_tests;

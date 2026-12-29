@@ -23,15 +23,22 @@ impl AdjustmentStage {
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         adjustment_parameters_binding: wgpu::BindingResource<'_>,
+        guide_view: &wgpu::TextureView,
     ) -> Self {
         let stage = ImageComputeStage::new(
             device,
             LABELS,
-            include_str!("../../../shaders/adjustments.wgsl"),
+            concat!(
+                include_str!("../../../shaders/oklab.wgsl"),
+                include_str!("../../../shaders/scene_chroma.wgsl"),
+                include_str!("../../../shaders/adjustments.wgsl"),
+            ),
             source_view,
             output_view,
             adjustment_parameters_binding,
             IMAGE_TEXTURE_FORMAT,
+            Some(guide_view),
+            "cs_main",
         );
 
         Self { stage }
@@ -44,12 +51,14 @@ impl AdjustmentStage {
         source_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         adjustment_parameters_binding: wgpu::BindingResource<'_>,
+        guide_view: &wgpu::TextureView,
     ) {
         self.stage.rebind(
             device,
             source_view,
             output_view,
             adjustment_parameters_binding,
+            Some(guide_view),
         );
     }
 

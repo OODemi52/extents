@@ -6,6 +6,7 @@ import type {
 import { useEffect, useRef, useCallback, useState } from "react";
 
 import { api, type PreviewInfo } from "@/services/api";
+import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { FIT_IMAGE_TRANSFORM } from "@/types/image-transform";
 
 const FULL_DECODE_DEBOUNCE_MS = 150;
@@ -132,7 +133,6 @@ export function useViewportSync(
     path: string;
     requestId: number;
   } | null>(null);
-  const viewportSyncFrameRef = useRef<number | null>(null);
   const viewportSyncInFlightRef = useRef(false);
   const pendingViewportRequestRef = useRef<RendererViewportRequest | null>(
     null,
@@ -212,23 +212,8 @@ export function useViewportSync(
     [],
   );
 
-  const updateViewportReadiness = useCallback(
-    (width: number, height: number) => {
-      const isReady =
-        Number.isFinite(width) &&
-        Number.isFinite(height) &&
-        width >= MIN_VIEWPORT_CSS_SIZE &&
-        height >= MIN_VIEWPORT_CSS_SIZE;
-
-      setIsViewportReady(isReady);
-    },
-    [],
-  );
-
   const flushRendererViewport = useCallback(
     function flushRendererViewportRequest() {
-      viewportSyncFrameRef.current = null;
-
       if (viewportSyncInFlightRef.current || !isActiveRef.current) return;
 
       const request = pendingViewportRequestRef.current;
@@ -259,14 +244,8 @@ export function useViewportSync(
         .finally(() => {
           viewportSyncInFlightRef.current = false;
 
-          if (
-            pendingViewportRequestRef.current &&
-            isActiveRef.current &&
-            viewportSyncFrameRef.current === null
-          ) {
-            viewportSyncFrameRef.current = window.requestAnimationFrame(
-              flushRendererViewportRequest,
-            );
+          if (pendingViewportRequestRef.current && isActiveRef.current) {
+            flushRendererViewportRequest();
           }
         });
     },
@@ -277,17 +256,7 @@ export function useViewportSync(
     (request: RendererViewportRequest) => {
       pendingViewportRequestRef.current = request;
 
-      if (
-        !isActiveRef.current ||
-        viewportSyncInFlightRef.current ||
-        viewportSyncFrameRef.current !== null
-      ) {
-        return;
-      }
-
-      viewportSyncFrameRef.current = window.requestAnimationFrame(
-        flushRendererViewport,
-      );
+      flushRendererViewport();
     },
     [flushRendererViewport],
   );
@@ -336,11 +305,19 @@ export function useViewportSync(
     if (!isActiveRef.current) return;
 
     const viewport = measureRendererViewport(viewportRef.current);
-
+    setIsViewportReady(viewport !== null);
     if (!viewport) return;
 
     const previousViewport = lastMeasuredViewportRef.current;
-
+    if (
+      previousViewport &&
+      previousViewport.x === viewport.x &&
+      previousViewport.y === viewport.y &&
+      previousViewport.width === viewport.width &&
+      previousViewport.height === viewport.height
+    ) {
+      return;
+    }
     lastMeasuredViewportRef.current = viewport;
 
     if (!previousViewport) {
@@ -420,18 +397,13 @@ export function useViewportSync(
       );
   }, [isActive, viewportRef]);
 
-  const scheduleRendererViewportSync = syncRendererViewport;
-
   useEffect(() => {
     if (isActive) return;
 
     setRequestId(null);
     setIsViewportReady(false);
 
-    if (viewportSyncFrameRef.current !== null) {
-      cancelAnimationFrame(viewportSyncFrameRef.current);
-      viewportSyncFrameRef.current = null;
-    }
+    lastMeasuredViewportRef.current = null;
     pendingViewportRequestRef.current = null;
 
     if (viewportTransformCommitTimerRef.current !== null) {
@@ -495,10 +467,13 @@ export function useViewportSync(
     const shouldDeferFull = isScrubbing;
 
     currentRendererImagePath = imagePath;
+    const selectedEdits = useActiveSidecarStore.getState();
 
     api.renderer
       .loadImage({
         path: imagePath,
+        ...(selectedEdits.imagePath === imagePath &&
+          selectedEdits.sidecar && { sidecar: selectedEdits.sidecar }),
         previewPath: proxyPath,
         viewportX: viewport.x,
         viewportY: viewport.y,
@@ -619,46 +594,16 @@ export function useViewportSync(
 
     if (!viewportElement) return;
 
-    let animationFrameId: number | null = null;
-
-    const syncMeasuredViewport = () => {
-      const clientViewportDimensions = viewportElement.getBoundingClientRect();
-
-      updateViewportReadiness(
-        clientViewportDimensions.width,
-        clientViewportDimensions.height,
-      );
-
-      scheduleRendererViewportSync();
-    };
-
-    const scheduleViewportMeasurement = () => {
-      if (animationFrameId !== null) return;
-
-      animationFrameId = window.requestAnimationFrame(() => {
-        animationFrameId = null;
-        syncMeasuredViewport();
-      });
-    };
-
-    const resizeObserver = new ResizeObserver(scheduleViewportMeasurement);
-
+    // ResizeObserver runs after layout. Send that rectangle immediately and let
+    // the in-flight request coalesce subsequent layout changes.
+    const resizeObserver = new ResizeObserver(syncRendererViewport);
     resizeObserver.observe(viewportElement);
-    window.addEventListener("resize", scheduleViewportMeasurement);
-    scheduleViewportMeasurement();
+    window.addEventListener("resize", syncRendererViewport);
+    syncRendererViewport();
 
     return () => {
       resizeObserver.disconnect();
-      window.removeEventListener("resize", scheduleViewportMeasurement);
-
-      if (animationFrameId !== null) {
-        cancelAnimationFrame(animationFrameId);
-      }
-
-      if (viewportSyncFrameRef.current !== null) {
-        cancelAnimationFrame(viewportSyncFrameRef.current);
-        viewportSyncFrameRef.current = null;
-      }
+      window.removeEventListener("resize", syncRendererViewport);
       pendingViewportRequestRef.current = null;
 
       if (viewportTransformCommitTimerRef.current !== null) {
@@ -666,9 +611,8 @@ export function useViewportSync(
       }
     };
   }, [
-    updateViewportReadiness,
     commitPendingViewportTransform,
-    scheduleRendererViewportSync,
+    syncRendererViewport,
     viewportRef,
     isActive,
   ]);

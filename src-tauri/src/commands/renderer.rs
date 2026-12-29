@@ -1,5 +1,7 @@
 use crate::app::AppState;
-use crate::renderer::{InspectionSnapshot, RenderState, RendererManager};
+use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
+use crate::core::sidecar::Sidecar;
+use crate::renderer::{DisplayScopeKind, InspectionSnapshot, RenderState, RendererManager};
 use log::{info, warn};
 use tauri::State;
 
@@ -25,6 +27,7 @@ pub fn resize_surface(width: u32, height: u32, state: State<AppState>) {
 #[tauri::command]
 pub fn load_image(
     path: String,
+    sidecar: Option<Sidecar>,
     preview_path: Option<String>,
     viewport_x: f32,
     viewport_y: f32,
@@ -35,10 +38,14 @@ pub fn load_image(
 ) -> Result<u64, String> {
     info!("[CMD] Loading image from path: {}", path);
     let defer_full = defer_full_image_load.unwrap_or(false);
+    if let Some(sidecar) = &sidecar {
+        sidecar.validate(&path).map_err(|error| error.to_string())?;
+    }
 
     RendererManager::load_image(
         state.renderer_manager.clone(),
         path,
+        sidecar.as_ref(),
         preview_path,
         viewport_x,
         viewport_y,
@@ -91,9 +98,38 @@ pub fn update_transform(scale: f32, offset_x: f32, offset_y: f32, state: State<A
 }
 
 #[tauri::command]
-pub fn should_render_frame(state: State<AppState>) -> bool {
+pub fn pick_white_balance(
+    path: String,
+    x: f32,
+    y: f32,
+    state: State<AppState>,
+) -> Result<crate::core::editing::WhiteBalance, String> {
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(manager) => manager.should_render_frame(),
+        Ok(manager) => manager.pick_white_balance(&path, x, y),
+        Err(error) => Err(error),
+    }
+}
+
+#[tauri::command]
+pub fn set_clipping_preview(
+    shadows: bool,
+    highlights: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    match RendererManager::lock(&state.renderer_manager) {
+        Ok(mut manager) => {
+            manager.set_clipping_preview(shadows, highlights);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[tauri::command]
+pub fn should_render_frame(state: State<AppState>) -> bool {
+    match RendererManager::try_lock_frame(&state.renderer_manager) {
+        Ok(Some(manager)) => manager.should_render_frame(),
+        Ok(None) => false,
         Err(error) => {
             warn!("{error}");
             false
@@ -103,8 +139,9 @@ pub fn should_render_frame(state: State<AppState>) -> bool {
 
 #[tauri::command]
 pub fn render_frame(state: State<AppState>) {
-    match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.render_frame(),
+    match RendererManager::try_lock_frame(&state.renderer_manager) {
+        Ok(Some(mut manager)) => manager.render_frame(),
+        Ok(None) => {}
         Err(error) => warn!("{error}"),
     }
 }
@@ -169,4 +206,61 @@ pub fn get_renderer_inspection(
     };
 
     Ok(manager.inspection_snapshot())
+}
+
+#[tauri::command]
+pub async fn get_gamut_scope(
+    path: String,
+    recipe: Option<EditRecipe>,
+    process_version: ProcessVersion,
+    packed: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    if let Some(recipe) = &recipe {
+        recipe.validate().map_err(|error| error.to_string())?;
+    }
+    let handle = state.renderer_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope = RendererManager::gamut_scope(&handle, &path, recipe.as_ref(), process_version)?;
+        super::scope_response::response(scope, packed.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| format!("Gamut scope worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn get_display_scope(
+    path: String,
+    kind: DisplayScopeKind,
+    recipe: Option<EditRecipe>,
+    process_version: ProcessVersion,
+    packed: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    if let Some(recipe) = &recipe {
+        recipe.validate().map_err(|error| error.to_string())?;
+    }
+    let handle = state.renderer_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope =
+            RendererManager::display_scope(&handle, &path, recipe.as_ref(), process_version, kind)?;
+        super::scope_response::response(scope, packed.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| format!("Display scope worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub fn get_source_white_balance(
+    path: String,
+    recipe: EditRecipe,
+    state: State<AppState>,
+) -> Result<Option<WhiteBalanceInspection>, String> {
+    if let Err(error) = recipe.validate() {
+        return Err(error.to_string());
+    }
+    match RendererManager::lock(&state.renderer_manager) {
+        Ok(manager) => Ok(manager.source_white_balance(&path, &recipe)),
+        Err(error) => Err(error),
+    }
 }

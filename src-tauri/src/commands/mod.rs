@@ -5,5 +5,6 @@ pub mod image;
 pub mod inspection;
 pub mod renderer;
 pub mod scanner;
+mod scope_response;
 pub mod settings;
 pub mod sidecar;

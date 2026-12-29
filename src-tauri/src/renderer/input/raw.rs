@@ -1,6 +1,4 @@
 use anyhow::{anyhow, Result};
-use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
-use rawler::imgop::xyz::Illuminant;
 
 use super::{
     DevelopmentSource, Input, InputImage, OutputTransformSettings, RawSourceMetadata,
@@ -10,42 +8,9 @@ use crate::core::image::orientation::Orientation;
 use crate::core::image::source::{RawRect, RawSamples, RawSource};
 use crate::core::image::ImageDimensions;
 use crate::renderer::processing_graph::DevelopmentParameters;
+use crate::renderer::white_balance::CameraColor;
 
-/// A three-by-three color transform matrix.
-type ColorMatrix3 = [[f32; 3]; 3];
-
-/// Temporary preference order for choosing an embedded XYZ-to-camera matrix.
-///
-/// This selects a camera profile anchor, not the scene white balance. A more
-/// complete profile builder should interpolate between anchors using the
-/// selected/as-shot neutral instead of permanently preferring one matrix.
-const XYZ_TO_CAMERA_ILLUMINANT_PREFERENCE: [Illuminant; 2] = [Illuminant::D65, Illuminant::A];
-
-/// Baseline RAW display placement applied before SDR tone mapping.
-const RAW_DISPLAY_BASE_EXPOSURE_EV: f32 = 1.5;
-
-/// Converts linear Rec.2020 RGB values to CIE XYZ using Rec.2020's D65 white point.
-///
-/// This defines the current working-space basis used by the GPU development
-/// graph. RAW camera matrices are inverted into this destination space.
-#[allow(clippy::excessive_precision)]
-const REC2020_TO_XYZ_D65: ColorMatrix3 = [
-    [
-        0.63695804830129130,
-        0.14461690358620838,
-        0.16888097516417205,
-    ],
-    [
-        0.26270021201126703,
-        0.67799807151887100,
-        0.05930171646986194,
-    ],
-    [
-        0.00000000000000000,
-        0.02807269304908750,
-        1.06098505771079090,
-    ],
-];
+mod clipping;
 
 /// Builds renderer input from a decoded RAW source.
 pub(super) fn build_input(raw: RawSource) -> Result<Input> {
@@ -55,10 +20,11 @@ pub(super) fn build_input(raw: RawSource) -> Result<Input> {
     };
 
     let as_shot_white_balance = raw.white_balance_coefficients();
-    let white_balance = resolve_headroom_white_balance(as_shot_white_balance);
+    let normalized_white_balance = resolve_headroom_white_balance(as_shot_white_balance);
+    let white_balance = normalized_white_balance.unwrap_or([1.0; 3]);
 
-    let camera_to_working = match build_camera_to_working_matrix(&raw) {
-        Ok(camera_to_working) => camera_to_working,
+    let camera_color = match CameraColor::from_source(&raw, white_balance) {
+        Ok(color) => color,
         Err(error) => return Err(error),
     };
 
@@ -69,10 +35,10 @@ pub(super) fn build_input(raw: RawSource) -> Result<Input> {
             packed_source.cfa_pattern,
             packed_source.black_levels,
             packed_source.white_levels,
-            white_balance,
-            camera_to_working,
+            packed_source.clipping_levels,
+            camera_color,
         ),
-        OutputTransformSettings::tone_map_to_sdr(RAW_DISPLAY_BASE_EXPOSURE_EV),
+        OutputTransformSettings::raw(normalized_white_balance.map(|wb| wb[1])),
         SourceMetadata::raw(RawSourceMetadata {
             camera_make: raw.camera_make().to_string(),
             camera_model: raw.camera_model().to_string(),
@@ -99,6 +65,7 @@ struct PackedRawSourceImage {
     source_white_levels: [f32; 4],
     black_levels: [f32; 4],
     white_levels: [f32; 4],
+    clipping_levels: [f32; 4],
 }
 
 /// Sensor-space rectangle selected for RAW source upload.
@@ -163,6 +130,11 @@ fn pack_raw_source_image(raw: &RawSource) -> Result<PackedRawSourceImage> {
         oriented_cfa_values_for_crop(raw.white_levels().values(), crop, output_width, orientation);
     let black_levels = normalize_levels_for_upload(source_black_levels, sample_scale);
     let white_levels = normalize_levels_for_upload(source_white_levels, sample_scale);
+    let sensor_clipping_levels = clipping::reconstruction_levels(raw, crop);
+    let clipping_levels = normalize_levels_for_upload(
+        oriented_cfa_values_for_crop(sensor_clipping_levels, crop, output_width, orientation),
+        sample_scale,
+    );
 
     Ok(PackedRawSourceImage {
         image: InputImage::new(texels, dimensions, false),
@@ -177,6 +149,7 @@ fn pack_raw_source_image(raw: &RawSource) -> Result<PackedRawSourceImage> {
         source_white_levels,
         black_levels,
         white_levels,
+        clipping_levels,
     })
 }
 
@@ -379,72 +352,18 @@ fn cfa_value_for_oriented_position<T: Copy>(
 /// Gains are normalized by the largest valid channel gain so white balance does
 /// not push one channel above the source-normalized range before the display
 /// transform has a chance to compress highlights.
-fn resolve_headroom_white_balance(wb_coefficients: [f32; 4]) -> [f32; 3] {
+fn resolve_headroom_white_balance(wb_coefficients: [f32; 4]) -> Option<[f32; 3]> {
     let gains = [wb_coefficients[0], wb_coefficients[1], wb_coefficients[2]];
 
     if !gains.iter().all(|gain| gain.is_finite() && *gain > 0.0) {
-        return [1.0, 1.0, 1.0];
+        return None;
     }
 
     let base_gain = gains.iter().copied().fold(f32::NEG_INFINITY, f32::max);
 
-    if !base_gain.is_finite() || base_gain <= 0.0 {
-        return [1.0, 1.0, 1.0];
-    }
-
-    [
+    Some([
         gains[0] / base_gain,
         gains[1] / base_gain,
         gains[2] / base_gain,
-    ]
-}
-
-/// Builds a camera-space RGB to linear Rec.2020 working-space matrix.
-///
-/// RAW metadata stores XYZ-to-camera matrices. This composes Rec.2020-to-XYZ
-/// with the selected XYZ-to-camera matrix, normalizes the result, then inverts
-/// it so the development shader can transform camera RGB into working RGB.
-fn build_camera_to_working_matrix(raw: &RawSource) -> Result<ColorMatrix3> {
-    let xyz_to_camera = match select_xyz_to_camera_matrix(raw) {
-        Ok(xyz_to_camera) => xyz_to_camera,
-        Err(error) => return Err(error),
-    };
-
-    let rec2020_to_camera = normalize(multiply(&xyz_to_camera, &REC2020_TO_XYZ_D65));
-
-    Ok(pseudo_inverse(rec2020_to_camera))
-}
-
-/// Selects the currently supported camera color-matrix anchor.
-///
-/// This is a fallback selection order, not a final scene-matched profile
-/// calculation. The longer-term path is two-illuminant interpolation.
-fn select_xyz_to_camera_matrix(raw: &RawSource) -> Result<ColorMatrix3> {
-    for preferred_illuminant in XYZ_TO_CAMERA_ILLUMINANT_PREFERENCE {
-        let preferred_illuminant_code = u16::from(preferred_illuminant);
-
-        if let Some(anchor) = raw
-            .color_matrix_anchors()
-            .iter()
-            .find(|anchor| anchor.illuminant() == preferred_illuminant_code)
-        {
-            return Ok(flat_xyz_to_camera_matrix(anchor.xyz_to_camera()));
-        }
-    }
-
-    match raw.color_matrix_anchors().first() {
-        Some(anchor) => Ok(flat_xyz_to_camera_matrix(anchor.xyz_to_camera())),
-        None => Err(anyhow!(
-            "RAW source requires at least one camera color matrix anchor"
-        )),
-    }
-}
-
-/// Converts a flat row-major XYZ-to-camera matrix into a three-by-three matrix.
-fn flat_xyz_to_camera_matrix(xyz_to_camera: [f32; 9]) -> ColorMatrix3 {
-    [
-        [xyz_to_camera[0], xyz_to_camera[1], xyz_to_camera[2]],
-        [xyz_to_camera[3], xyz_to_camera[4], xyz_to_camera[5]],
-        [xyz_to_camera[6], xyz_to_camera[7], xyz_to_camera[8]],
-    ]
+    ])
 }

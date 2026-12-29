@@ -1,5 +1,4 @@
 import { memo, useRef } from "react";
-import { Card } from "@heroui/react";
 import { ImageSquareIcon } from "@phosphor-icons/react";
 
 import { EmptyState } from "@/components/ui/empty-state";
@@ -8,7 +7,7 @@ import { GeometryPanel } from "@/features/edit-panel/geometry/components/geometr
 import { RetouchPanel } from "@/features/edit-panel/retouch/components/retouch-panel";
 import { AiPanel } from "@/features/edit-panel/ai/components/ai-panel";
 import { PresetsPanel } from "@/features/edit-panel/presets/components/presets-panel";
-import { Histogram } from "@/features/histogram/components/histogram";
+import { ScopesPanel } from "@/features/inspector/components/scopes/scopes-panel";
 import { useLayoutStore } from "@/store/layout-store";
 import { useImageStore } from "@/store/image-store";
 
@@ -60,9 +59,7 @@ export const EditPanel = memo(function EditPanel({
       <div className="px-2 pb-2 pt-1 text-xs font-semibold text-zinc-300">
         Edit
       </div>
-      <Card className="editor-surface mb-2 h-32 w-full flex-shrink-0 rounded-[16px] p-2 shadow-none">
-        <Histogram active={active} />
-      </Card>
+      <ScopesPanel active={active && hasSelection} />
 
       <div className="min-h-0 flex-1 overflow-y-auto rounded-[16px] bg-transparent">
         {hasSelection ? (

@@ -15,6 +15,7 @@ import { useViewportThumbnail } from "../hooks/use-viewport-thumbnail";
 import { useImageTransform } from "../hooks/use-image-transform";
 import { useViewportSync } from "../hooks/use-viewport-sync";
 import { useInteractionHandlers } from "../hooks/use-interaction-handlers";
+import { useWhiteBalancePicker } from "../hooks/use-white-balance-picker";
 import {
   CLICK_ZOOM_SCALE,
   FIT_SCALE,
@@ -119,9 +120,14 @@ export const InteractionViewport = memo(function InteractionViewport({
     [commitStoredTransform, updateTransform],
   );
 
+  const pickingWhiteBalance = useWhiteBalancePicker(
+    viewportRef,
+    imagePath,
+    rendererActive,
+  );
   const { animateTransform } = useInteractionHandlers(viewportRef, {
     commitTransform: commitViewportTransform,
-    enabled: rendererActive && Boolean(imagePath),
+    enabled: rendererActive && Boolean(imagePath) && !pickingWhiteBalance,
     getTransform,
     imagePath,
     mode,
@@ -240,7 +246,7 @@ export const InteractionViewport = memo(function InteractionViewport({
       aria-busy={isLoading || isPreviewLoading}
       aria-keyshortcuts="ArrowLeft ArrowRight Home End"
       aria-label="Photo preview"
-      className="relative flex h-full w-full flex-grow touch-none items-center justify-center bg-transparent p-4"
+      className={`relative flex h-full w-full flex-grow touch-none items-center justify-center bg-transparent p-4 ${pickingWhiteBalance ? "cursor-crosshair" : ""}`}
       data-detail-navigation={rendererActive ? "true" : undefined}
       data-photo-navigation="true"
       role="region"

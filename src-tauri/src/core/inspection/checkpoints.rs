@@ -43,6 +43,14 @@ pub fn create_checkpoint_set(
     renderer_manager: &RendererManagerHandle,
     db: &DbConnection,
 ) -> Result<InspectionCheckpoint, String> {
+    let recipe = match edit_recipe_from_value(request.edit_recipe) {
+        Ok(recipe) => recipe,
+        Err(error) => return Err(error),
+    };
+    let edit_recipe = match serde_json::to_value(recipe) {
+        Ok(value) => value,
+        Err(error) => return Err(error.to_string()),
+    };
     let snapshot = {
         let manager = match RendererManager::lock(renderer_manager) {
             Ok(value) => value,
@@ -66,7 +74,7 @@ pub fn create_checkpoint_set(
         source_path: request.source_path,
         active_layout: request.active_layout,
         viewport: request.viewport,
-        edit_recipe: request.edit_recipe,
+        edit_recipe,
         renderer_snapshot: snapshot_json,
         app_version: app_version.to_string(),
         notes: request.notes.unwrap_or_default(),
@@ -268,13 +276,13 @@ impl InspectionCheckpointArtifactCaptureJob {
             return Err("Checkpoint artifact capture requires a valid checkpoint id".to_string());
         }
 
-        let recipe = match edit_recipe_from_value(&request.edit_recipe) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+        let recipe = match edit_recipe_from_value(request.edit_recipe) {
+            Ok(recipe) => recipe,
+            Err(error) => return Err(error),
         };
-        let restore_recipe = match edit_recipe_from_value(&request.restore_edit_recipe) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
+        let restore_recipe = match edit_recipe_from_value(request.restore_edit_recipe) {
+            Ok(recipe) => recipe,
+            Err(error) => return Err(error),
         };
         let capture_id = match u128::try_from(request.checkpoint_id) {
             Ok(capture_id) => capture_id,
@@ -335,8 +343,15 @@ fn insert_captured_checkpoint_artifact(
     .map_err(|error| error.to_string())
 }
 
-fn edit_recipe_from_value(value: &Value) -> Result<EditRecipe, String> {
-    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+fn edit_recipe_from_value(value: Value) -> Result<EditRecipe, String> {
+    let recipe: EditRecipe = match serde_json::from_value(value) {
+        Ok(recipe) => recipe,
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Err(error) = recipe.validate() {
+        return Err(error.to_string());
+    }
+    Ok(recipe)
 }
 
 fn checkpoint_artifact_path(
@@ -397,5 +412,45 @@ fn remove_checkpoint_artifact_file(path: &Path) -> Result<(), String> {
             "failed to remove checkpoint artifact {}: {error}",
             path.display()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checkpoint_variants_keep_their_colors_and_restore_the_original_recipe() {
+        let request = InspectionCheckpointArtifactCaptureInput {
+            checkpoint_id: 1,
+            variant_index: 0,
+            label: "brighter".to_owned(),
+            edit_recipe: json!({"exposure_ev": 1, "temperature": -38, "tint": 7, "saturation": -20, "vibrance": 44}),
+            restore_edit_recipe: json!({"exposure_ev": 0, "temperature": 22, "tint": -8, "saturation": 15, "vibrance": -5}),
+        };
+        let job = InspectionCheckpointArtifactCaptureJob::new(request, PathBuf::new()).unwrap();
+        assert_eq!(
+            job.recipe,
+            EditRecipe {
+                exposure_ev: 1.0,
+                temperature: -38.0,
+                tint: 7.0,
+                saturation: -20.0,
+                vibrance: 44.0,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            job.restore_recipe,
+            EditRecipe {
+                temperature: 22.0,
+                tint: -8.0,
+                saturation: 15.0,
+                vibrance: -5.0,
+                ..Default::default()
+            }
+        );
+        assert!(edit_recipe_from_value(json!({"tint": -101})).is_err());
     }
 }

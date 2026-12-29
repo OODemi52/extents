@@ -1,12 +1,32 @@
 import { Accordion } from "@heroui/react";
 import { SunDimIcon, PaletteIcon } from "@phosphor-icons/react";
 
+import { WhiteBalanceControls } from "./white-balance-controls";
+
 import { CenteredSlider } from "@/components/ui/sliders/center-slider";
-import { useExposureAdjustment } from "@/features/edit-panel/basic-adjustments/hooks/use-exposure-adjustment";
+import {
+  COLOR_CONTROLS,
+  TONAL_CONTROLS,
+} from "@/features/edit-panel/basic-adjustments/controls";
+import { useBasicAdjustments } from "@/features/edit-panel/basic-adjustments/hooks/use-basic-adjustments";
 import { EditPanelSection } from "@/features/edit-panel/components/edit-panel-section";
 import { EDIT_PANEL_ACCORDION_PROPS } from "@/features/edit-panel/utils/accordion";
 
-const TONAL_TRACK = "bg-linear-to-r from-zinc-700 to-zinc-500";
+const sections = [
+  {
+    id: "basic-adjustments",
+    title: "Basic Adjustments",
+    icon: <SunDimIcon />,
+    controls: TONAL_CONTROLS,
+    trackColor: "bg-linear-to-r from-zinc-700 to-zinc-500",
+  },
+  {
+    id: "color",
+    title: "Color",
+    icon: <PaletteIcon />,
+    controls: COLOR_CONTROLS,
+  },
+];
 
 type BasicAdjustmentsPanelProps = {
   active?: boolean;
@@ -15,53 +35,34 @@ type BasicAdjustmentsPanelProps = {
 export const BasicAdjustmentsPanel = ({
   active = true,
 }: BasicAdjustmentsPanelProps) => {
-  const { exposureEv, setExposure } = useExposureAdjustment(active);
+  const { recipe, setAdjustment } = useBasicAdjustments(active);
 
   return (
     <Accordion
       {...EDIT_PANEL_ACCORDION_PROPS}
-      defaultExpandedKeys={["basic-adjustments", "color-grading"]}
+      defaultExpandedKeys={["basic-adjustments", "color"]}
     >
-      <EditPanelSection
-        icon={<SunDimIcon />}
-        id="basic-adjustments"
-        title="Basic Adjustments"
-      >
-        <CenteredSlider
-          defaultValue={exposureEv}
-          label="Exposure"
-          range={5}
-          trackColor={TONAL_TRACK}
-          onValueChange={(exposureEv) => {
-            setExposure(exposureEv);
-          }}
-        />
-        <CenteredSlider label="Contrast" range={2} trackColor={TONAL_TRACK} />
-        <CenteredSlider label="Highlights" range={2} trackColor={TONAL_TRACK} />
-        <CenteredSlider label="Shadows" range={2} trackColor={TONAL_TRACK} />
-        <CenteredSlider label="Whites" range={1} trackColor={TONAL_TRACK} />
-        <CenteredSlider label="Blacks" range={1} trackColor={TONAL_TRACK} />
-      </EditPanelSection>
-
-      <EditPanelSection
-        isDisabled
-        icon={<PaletteIcon />}
-        id="color-grading"
-        title="Color Grading"
-      >
-        <CenteredSlider
-          label="White Balance"
-          range={2}
-          trackColor="bg-linear-to-r from-blue-500 to-yellow-500"
-        />
-        <CenteredSlider
-          label="Tint"
-          range={2}
-          trackColor="bg-linear-to-r from-green-500 to-pink-500"
-        />
-        <CenteredSlider label="Vibrance" range={2} />
-        <CenteredSlider label="Saturation" range={2} />
-      </EditPanelSection>
+      {sections.map((section) => (
+        <EditPanelSection
+          key={section.id}
+          icon={section.icon}
+          id={section.id}
+          title={section.title}
+        >
+          {section.id === "color" && <WhiteBalanceControls active={active} />}
+          {section.controls.map(({ field, label, range, step, trackColor }) => (
+            <CenteredSlider
+              key={field}
+              defaultValue={recipe[field]}
+              label={label}
+              range={range}
+              step={step}
+              trackColor={trackColor ?? section.trackColor}
+              onValueChange={(value) => setAdjustment(field, value)}
+            />
+          ))}
+        </EditPanelSection>
+      ))}
     </Accordion>
   );
 };

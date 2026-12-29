@@ -1,133 +1,168 @@
-import { useMemo } from "react";
-import { Skeleton } from "@heroui/react";
+import type { DisplayScope } from "@/types/inspection";
 
-import { EmptyState } from "@/components/ui/empty-state";
-import { useHistogram } from "@/features/histogram/hooks/use-histogram";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+
 import {
-  computeArea,
-  computeCurve,
-} from "@/features/histogram/utils/histogram-paths";
-import { normalizeHistogramValues } from "@/features/histogram/utils/normalize-histogram-values";
+  createHistogramRenderer,
+  HISTOGRAM_STROKE_WIDTH,
+  HISTOGRAM_TRACES,
+} from "./histogram-webgl";
 
-type HistogramProps = {
-  active?: boolean;
-};
+import {
+  resizeScopeCanvas,
+  useScopeCanvas,
+} from "@/features/inspector/components/scopes/use-scope-canvas";
 
-export function Histogram({ active = true }: HistogramProps) {
-  const { histogram, isLoading, error } = useHistogram(active);
-  const gridLines = [255, 192, 128, 64, 0];
+type ChartProps = { bins: Float32Array };
 
-  const normalized = useMemo(() => {
-    if (!histogram) return null;
+function histogramBins(scope: DisplayScope | undefined) {
+  const width = scope?.binWidth ?? 256;
+  const bins = new Float32Array(width * 4);
 
-    return normalizeHistogramValues(histogram);
-  }, [histogram]);
+  if (!scope) return bins;
+  const occupied: number[] = [];
 
-  if (isLoading) {
-    return (
-      <div
-        aria-busy="true"
-        aria-label="Building histogram"
-        className="relative h-full overflow-hidden rounded-[16px] p-2"
-        role="status"
-      >
-        <Skeleton className="h-full w-full rounded-[16px] bg-zinc-700/30" />
-        <span className="sr-only">Building histogram...</span>
-      </div>
+  for (let i = 0; i < width; i++) {
+    for (let c = 0; c < 4; c++) bins[4 * i + c] = scope.counts[c * width + i];
+    const highest = Math.max(
+      bins[4 * i],
+      bins[4 * i + 1],
+      bins[4 * i + 2],
+      bins[4 * i + 3],
     );
-  }
 
-  if (error) {
-    return (
-      <div
-        className="flex h-full flex-col items-center justify-center gap-1 px-3 text-center"
-        role="alert"
-      >
-        <p className="text-xs font-semibold text-zinc-300">
-          Histogram unavailable
-        </p>
-        <p className="text-[11px] leading-4 text-zinc-500">
-          This photo could not be analyzed.
-        </p>
-      </div>
-    );
+    if (highest > 0) occupied.push(highest);
   }
+  if (!occupied.length) return bins;
+  occupied.sort((a, b) => a - b);
+  const peak = occupied[occupied.length - 1];
+  const knee = 1.5 * occupied[Math.floor(0.95 * (occupied.length - 1))];
+  // Ordinary counts stay proportional. A dominant spike has a continuous
+  // shoulder with unit slope at the knee, shared by all channels and scale invariant.
+  const shoulder = (count: number) => {
+    const extra = Math.max(0, count - knee);
 
-  if (!histogram || !normalized) {
-    return (
-      <EmptyState
-        compact
-        className="h-full !gap-1 !px-2 !py-2"
-        title="No histogram"
-      />
-    );
-  }
+    return Math.min(count, knee) + extra / (1 + extra / (0.35 * knee));
+  };
+  const scale = shoulder(peak);
+
+  for (let i = 0; i < bins.length; i++) bins[i] = shoulder(bins[i]) / scale;
+
+  return bins;
+}
+
+function HistogramGPU({
+  bins,
+  fallback,
+}: ChartProps & { fallback: () => void }) {
+  const renderer = useRef<ReturnType<typeof createHistogramRenderer>>(null);
+  const draw = useCallback(
+    (canvas: HTMLCanvasElement) => {
+      const { dpr } = resizeScopeCanvas(canvas);
+
+      renderer.current?.draw(bins, dpr);
+    },
+    [bins],
+  );
+  const canvas = useScopeCanvas(draw);
+
+  useLayoutEffect(() => {
+    const element = canvas.current;
+
+    if (!element) return;
+    const instance = createHistogramRenderer(element);
+
+    if (!instance) {
+      fallback();
+
+      return;
+    }
+    renderer.current = instance;
+    element.addEventListener("webglcontextlost", fallback);
+
+    return () => {
+      element.removeEventListener("webglcontextlost", fallback);
+      renderer.current = null;
+      instance.dispose();
+    };
+  }, [canvas, fallback]);
 
   return (
-    <div className="relative h-full w-full p-2">
-      <svg
-        aria-label="RGB and luminance histogram"
-        className="h-full w-full"
-        preserveAspectRatio="none"
-        role="img"
-        viewBox="0 0 100 100"
-      >
-        <title>RGB and luminance histogram</title>
-        <g>
-          {gridLines.map((value) => {
-            const y = 100 - (value / 255) * 100;
+    <canvas
+      ref={canvas}
+      aria-label="Final output RGB and luma histogram"
+      data-renderer="webgl2"
+      role="img"
+    />
+  );
+}
 
-            return (
-              <line
-                key={value}
-                stroke="rgba(161, 161, 170, 0.16)"
-                strokeWidth="0.5"
-                x1="0"
-                x2="100"
-                y1={y}
-                y2={y}
-              />
-            );
-          })}
-        </g>
-        <path
-          d={computeArea(normalized.luma)}
-          fill="rgba(226, 232, 240, 0.15)"
-        />
-        <polyline
-          fill="none"
-          points={computeCurve(normalized.luma)}
-          stroke="rgba(241, 245, 249, 0.9)"
-          strokeWidth="0.4"
-        />
-        <path
-          d={computeArea(normalized.red)}
-          fill="rgba(248, 113, 113, 0.15)"
-        />
-        <polyline
-          fill="none"
-          points={computeCurve(normalized.red)}
-          stroke="rgba(248, 113, 113, 0.75)"
-          strokeWidth="0.4"
-        />
-        <path
-          d={computeArea(normalized.green)}
-          fill="rgba(74, 222, 128, 0.15)"
-        />
-        <polyline
-          fill="none"
-          points={computeCurve(normalized.green)}
-          stroke="rgba(74, 222, 128, 0.75)"
-          strokeWidth="0.4"
-        />
-        <path d={computeArea(normalized.blue)} fill="rgba(30, 64, 175, 0.2)" />
-        <polyline
-          fill="none"
-          points={computeCurve(normalized.blue)}
-          stroke="rgba(37, 99, 235, 0.8)"
-          strokeWidth="0.4"
-        />
-      </svg>
-    </div>
+function Histogram2D({ bins }: ChartProps) {
+  const draw = useCallback(
+    (canvas: HTMLCanvasElement) => {
+      const { dpr, width, height } = resizeScopeCanvas(canvas);
+      const ctx = canvas.getContext("2d");
+
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#17181b";
+      ctx.fillRect(0, 0, width, height);
+      const x = 3,
+        bottom = height - 3,
+        w = width - 6,
+        h = height - 6;
+
+      if (w <= 0 || h <= 0) return;
+      const count = bins.length / 4;
+
+      ctx.save();
+      ctx.setTransform(dpr * w, 0, 0, -dpr * h, dpr * x, dpr * bottom);
+      ctx.beginPath();
+      ctx.rect(0, 0, 1, 1);
+      ctx.clip();
+      ctx.lineWidth = HISTOGRAM_STROKE_WIDTH;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      for (const { channel, fill, stroke } of HISTOGRAM_TRACES) {
+        const curve = new Path2D();
+
+        curve.moveTo(0, bins[channel]);
+        for (let i = 1; i < count; i++)
+          curve.lineTo(i / (count - 1), bins[4 * i + channel]);
+        const area = new Path2D(curve);
+
+        area.lineTo(1, 0);
+        area.lineTo(0, 0);
+        area.closePath();
+        ctx.fillStyle = `rgba(${fill.join(",")})`;
+        ctx.fill(area);
+        ctx.strokeStyle = `rgba(${stroke.join(",")})`;
+        ctx.stroke(curve);
+      }
+      ctx.restore();
+    },
+    [bins],
+  );
+  const canvas = useScopeCanvas(draw);
+
+  return (
+    <canvas
+      ref={canvas}
+      aria-label="Final output RGB and luma histogram"
+      data-renderer="canvas2d"
+      role="img"
+    />
+  );
+}
+
+export function Histogram({ scope }: { scope?: DisplayScope }) {
+  const [useFallback, setFallback] = useState(false);
+  const fallback = useCallback(() => setFallback(true), []);
+  const bins = useMemo(() => histogramBins(scope), [scope]);
+
+  return useFallback ? (
+    <Histogram2D bins={bins} />
+  ) : (
+    <HistogramGPU bins={bins} fallback={fallback} />
   );
 }

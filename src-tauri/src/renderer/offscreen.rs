@@ -13,7 +13,7 @@ use super::input::build_input_from_path;
 use super::inspection::{ImageInspection, PipelineInspection, RawImageInspection};
 use super::output::RenderSettings;
 use super::processing_graph::ImageProcessingGraph;
-use crate::core::editing::EditRecipe;
+use crate::core::editing::{EditRecipe, ProcessVersion};
 
 /// Identifies the file that was actually decoded. This is not a content hash.
 #[derive(Debug, Clone, Serialize)]
@@ -88,6 +88,13 @@ pub struct OffscreenImage {
 
 impl OffscreenImage {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_process_version(path, ProcessVersion::default())
+    }
+
+    pub fn open_with_process_version(
+        path: impl AsRef<Path>,
+        process_version: ProcessVersion,
+    ) -> Result<Self> {
         let path = match path
             .as_ref()
             .canonicalize()
@@ -135,10 +142,13 @@ impl OffscreenImage {
                 .map(RawImageInspection::from_source_metadata),
         };
         let pipeline = PipelineInspection {
+            process_version,
             development_source: development.label().to_string(),
             display_intent: output.display_intent().label().to_string(),
-            base_exposure_ev: Some(output.base_exposure_ev()),
+            base_exposure_ev: Some(output.base_exposure_ev(process_version)),
             user_exposure_ev: 0.0,
+            camera_white_balance: None,
+            white_balance: None,
         };
         let source = SourceIdentity {
             path,
@@ -171,11 +181,10 @@ impl OffscreenImage {
         let gpu_setup_ms = elapsed_ms(start);
 
         let start = Instant::now();
-        graph.set_input(&gpu.device, &gpu.queue, &input);
-        match gpu.device.poll(wgpu::PollType::Wait) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
+        graph.set_input(&gpu.device, &gpu.queue, &input, process_version);
+        if let Err(error) = gpu.device.poll(wgpu::PollType::Wait) {
+            return Err(error.into());
+        }
         let source_development_ms = elapsed_ms(start);
 
         Ok(Self {
@@ -198,22 +207,29 @@ impl OffscreenImage {
         recipe: &EditRecipe,
         settings: &RenderSettings,
     ) -> Result<RenderedImage> {
-        match settings.validate() {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-        match recipe.validate() {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
+        self.render_with_process_version(recipe, settings, self.graph.process_version())
+    }
+
+    /// A version switch redevelops retained Bayer samples before applying the edits.
+    pub fn render_with_process_version(
+        &mut self,
+        recipe: &EditRecipe,
+        settings: &RenderSettings,
+        process_version: ProcessVersion,
+    ) -> Result<RenderedImage> {
+        if let Err(error) = settings.validate() {
+            return Err(error.into());
+        }
+        if let Err(error) = recipe.validate() {
+            return Err(error.into());
+        }
 
         let start = Instant::now();
         self.graph
-            .update_adjustments(&self.gpu.device, &self.gpu.queue, recipe.exposure_ev);
-        match self.gpu.device.poll(wgpu::PollType::Wait) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
+            .set_recipe(&self.gpu.device, &self.gpu.queue, recipe, process_version);
+        if let Err(error) = self.gpu.device.poll(wgpu::PollType::Wait) {
+            return Err(error.into());
+        }
         let adjustment_ms = elapsed_ms(start);
 
         let start = Instant::now();
@@ -227,7 +243,11 @@ impl OffscreenImage {
             };
         let readback_ms = elapsed_ms(start);
         let mut pipeline = self.pipeline.clone();
+        pipeline.process_version = process_version;
+        pipeline.base_exposure_ev = Some(self.graph.base_exposure_ev());
         pipeline.user_exposure_ev = recipe.exposure_ev;
+        pipeline.camera_white_balance = self.graph.camera_white_balance();
+        pipeline.white_balance = Some(self.graph.white_balance_inspection());
         let metadata = RenderMetadata {
             source: self.source.clone(),
             recipe: recipe.clone(),
@@ -303,22 +323,22 @@ mod tests {
         let full = RenderSettings {
             size: RenderSize::Full,
         };
-        let neutral = match image.render(&EditRecipe::default(), &full) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-        let bright = match image.render(&EditRecipe { exposure_ev: 1.0 }, &full) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-        let dark = match image.render(&EditRecipe { exposure_ev: -1.0 }, &full) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
-        let restored = match image.render(&EditRecipe::default(), &full) {
-            Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        };
+        let neutral = image.render(&EditRecipe::default(), &full)?;
+        let bright = image.render(
+            &EditRecipe {
+                exposure_ev: 1.0,
+                ..Default::default()
+            },
+            &full,
+        )?;
+        let dark = image.render(
+            &EditRecipe {
+                exposure_ev: -1.0,
+                ..Default::default()
+            },
+            &full,
+        )?;
+        let restored = image.render(&EditRecipe::default(), &full)?;
         for (preview, expected) in [
             (&neutral, [64, 96, 128]),
             (&bright, [90, 133, 176]),
@@ -398,7 +418,8 @@ mod tests {
         assert!(image
             .render(
                 &EditRecipe {
-                    exposure_ev: f32::NAN
+                    exposure_ev: f32::NAN,
+                    ..Default::default()
                 },
                 &full
             )

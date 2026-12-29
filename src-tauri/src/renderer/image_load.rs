@@ -6,6 +6,7 @@ use tauri::async_runtime;
 use super::input::build_input_from_path;
 use super::input::Input;
 use super::manager::{RendererManager, RendererManagerHandle};
+use crate::core::sidecar::load_sidecar;
 
 /// Builds input from a path and sets it only if the request is still active.
 pub(crate) fn set_requested_input_from_path(
@@ -77,18 +78,31 @@ pub(crate) fn spawn_full_image_load(
         let input_result = async_runtime::spawn_blocking(move || {
             let build_start = Instant::now();
 
-            build_input_from_path(&path).map(|input| (input, elapsed_ms(build_start)))
+            let input = build_input_from_path(&path)?;
+            let input_build_ms = elapsed_ms(build_start);
+            let saved = load_sidecar(&path)
+                .map_err(|error| log::warn!("[Renderer] {error}"))
+                .ok();
+            Ok::<_, anyhow::Error>((input, input_build_ms, saved))
         })
         .await;
 
         match input_result {
-            Ok(Ok((input, input_build_ms))) => match RendererManager::lock(&renderer_for_task) {
-                Ok(mut manager) => {
-                    manager.set_input_for_active_request(request_id, input, Some(input_build_ms));
-                    manager.complete_image_request(request_id);
+            Ok(Ok((input, input_build_ms, saved))) => {
+                match RendererManager::lock(&renderer_for_task) {
+                    Ok(mut manager) => {
+                        manager.set_input_for_active_request(
+                            request_id,
+                            input,
+                            Some(input_build_ms),
+                            Some(&cloned_path_for_logging),
+                            saved.as_ref(),
+                        );
+                        manager.complete_image_request(request_id);
+                    }
+                    Err(error) => error!("[Renderer] {error}"),
                 }
-                Err(error) => error!("[Renderer] {error}"),
-            },
+            }
             Ok(Err(error)) => {
                 error!(
                     "[Renderer] Failed to load full image {}: {}",
@@ -132,7 +146,7 @@ fn set_input_for_active_request(
 ) {
     match RendererManager::lock(renderer_manager) {
         Ok(mut manager) => {
-            manager.set_input_for_active_request(request_id, input, input_build_ms);
+            manager.set_input_for_active_request(request_id, input, input_build_ms, None, None);
         }
         Err(error) => error!("[Renderer] {error}"),
     }

@@ -6,6 +6,9 @@ struct DevelopmentParameters {
   camera_to_working_red: vec4<f32>,
   camera_to_working_green: vec4<f32>,
   camera_to_working_blue: vec4<f32>,
+  process_version: u32,
+  raster_is_working: u32,
+  clipping_levels: vec4<f32>,
 };
 
 @group(0) @binding(0)

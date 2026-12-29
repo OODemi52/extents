@@ -37,6 +37,8 @@ impl RasterDevelopmentStage {
             output_view,
             development_parameters_binding,
             IMAGE_TEXTURE_FORMAT,
+            None,
+            "cs_main",
         );
 
         Self { stage }
@@ -55,6 +57,7 @@ impl RasterDevelopmentStage {
             source_view,
             output_view,
             development_parameters_binding,
+            None,
         );
     }
 

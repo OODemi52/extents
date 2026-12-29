@@ -20,6 +20,11 @@ import { CheckpointConfirmationModal } from "./checkpoint-action-modal";
 
 import { useInspectionWorkspaceStore } from "@/features/inspector/store/inspection-workspace-store";
 import { useInspectionCheckpoints } from "@/features/inspector/hooks/use-inspection-checkpoints";
+import { WHITE_BALANCE_NAMES } from "@/features/edit-panel/basic-adjustments/white-balance";
+import {
+  COLOR_CONTROLS,
+  TONAL_CONTROLS,
+} from "@/features/edit-panel/basic-adjustments/controls";
 import { cn } from "@/lib/cn";
 import {
   formatDimensions,
@@ -146,13 +151,51 @@ export function CheckpointDetailPanel({
       </InspectorSection>
 
       <InspectorSection title="Recipe">
-        <InspectorRow
-          label="Exposure"
-          value={formatEv(checkpoint.editRecipe.exposure_ev)}
-        />
+        {pipeline.whiteBalance ? (
+          <>
+            <InspectorRow
+              label="White balance"
+              value={WHITE_BALANCE_NAMES[pipeline.whiteBalance.mode]}
+            />
+            <InspectorRow
+              label="Temperature"
+              value={`${Math.round(pipeline.whiteBalance.kelvin)} K`}
+            />
+            <InspectorRow
+              label="Tint"
+              value={String(Math.round(pipeline.whiteBalance.tint))}
+            />
+          </>
+        ) : (
+          <>
+            <InspectorRow
+              label="Temperature offset"
+              value={String(checkpoint.editRecipe.temperature ?? 0)}
+            />
+            <InspectorRow
+              label="Tint offset"
+              value={String(checkpoint.editRecipe.tint ?? 0)}
+            />
+          </>
+        )}
+        {[...TONAL_CONTROLS, ...COLOR_CONTROLS].map(({ field, label }) => (
+          <InspectorRow
+            key={field}
+            label={label}
+            value={
+              field === "exposure_ev"
+                ? formatEv(checkpoint.editRecipe[field])
+                : String(checkpoint.editRecipe[field] ?? 0)
+            }
+          />
+        ))}
       </InspectorSection>
 
       <InspectorSection title="Captured Image">
+        <InspectorRow
+          label="Process Version"
+          value={pipeline.processVersion?.toString() ?? "-"}
+        />
         <InspectorRow label="Source" value={image?.sourceKind ?? "-"} />
         <InspectorRow
           label="Dimensions"
@@ -198,9 +241,15 @@ export function CheckpointDetailPanel({
             value={formatNumberList(raw.normalizedWhiteLevels)}
           />
           <InspectorRow
-            label="WB"
+            label="As-Shot WB (normalized)"
             value={formatNumberList(raw.headroomWhiteBalance)}
           />
+          {pipeline.cameraWhiteBalance && (
+            <InspectorRow
+              label="Applied WB (RGB)"
+              value={formatNumberList(pipeline.cameraWhiteBalance)}
+            />
+          )}
         </InspectorSection>
       ) : null}
 

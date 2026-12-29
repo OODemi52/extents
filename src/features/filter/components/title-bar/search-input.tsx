@@ -1,14 +1,16 @@
 import type { ReactElement } from "react";
 
-import { useMemo, useState } from "react";
-import { Button, InputGroup } from "@heroui/react";
+import { useMemo, useRef, useState } from "react";
+import { Button, Dropdown, Header, InputGroup, Label } from "@heroui/react";
 import {
+  FileImageIcon,
   FlagIcon,
   FolderSimpleIcon,
+  HardDriveIcon,
   MagnifyingGlassIcon,
   PencilSimpleIcon,
-  ScalesIcon,
   StarIcon,
+  XIcon,
   XCircleIcon,
 } from "@phosphor-icons/react/dist/ssr";
 
@@ -22,20 +24,18 @@ import { FlagValue } from "@/types/file-annotations";
 type Chip = {
   key: string;
   label: string;
+  description?: string;
   icon: ReactElement;
-  onClear?: () => void;
+  onClear: () => void;
 };
 
 function formatRatingLabel(operation: "gte" | "lte" | "eq", value: number) {
-  if (value <= 0) return "Any rating";
   const op = operation === "gte" ? "≥" : operation === "lte" ? "≤" : "=";
 
-  return `${op} ${value}★`;
+  return `${op} ${value}`;
 }
 
 function formatFlags(flags: FlagValue[]) {
-  if (!flags.length) return "";
-
   return flags
     .map((flag) => {
       if (flag === "picked") return "Picked";
@@ -47,6 +47,7 @@ function formatFlags(flags: FlagValue[]) {
 }
 
 export function FilterSearchInput() {
+  const input = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const search = useFilterStore((state) => state.search);
   const setSearch = useFilterStore((state) => state.setSearch);
@@ -66,36 +67,17 @@ export function FilterSearchInput() {
   const currentFolder =
     currentFolderPath?.split(/[\\/]/).filter(Boolean).pop() ?? null;
 
-  const hasActiveFilters =
-    (rating && rating.value > 0) ||
-    flags.length > 0 ||
-    size !== null ||
-    exts.length > 0 ||
-    edited !== null;
-  const showClear = hasActiveFilters || Boolean(search);
-
   const chips: Chip[] = useMemo(() => {
     const list: Chip[] = [];
 
-    if (hasActiveFilters && currentFolder) {
-      list.push({
-        key: "folder",
-        label: currentFolder,
-        icon: <FolderSimpleIcon size={14} weight="duotone" />,
-      });
-    } else if (!hasActiveFilters && isFocused && currentFolder) {
-      list.push({
-        key: "folder",
-        label: currentFolder,
-        icon: <FolderSimpleIcon size={14} weight="duotone" />,
-      });
-    }
-
     if (rating && rating.value > 0) {
+      const label = formatRatingLabel(rating.operation, rating.value);
+
       list.push({
         key: "rating",
-        label: formatRatingLabel(rating.operation, rating.value),
-        icon: <StarIcon size={14} weight="duotone" />,
+        label,
+        description: `Rating ${label}`,
+        icon: <StarIcon size={14} weight="fill" />,
         onClear: () => setRating(null),
       });
     }
@@ -103,7 +85,9 @@ export function FilterSearchInput() {
     if (flags.length > 0) {
       list.push({
         key: "flags",
-        label: formatFlags(flags),
+        label:
+          flags.length === 1 ? formatFlags(flags) : `${flags.length} flags`,
+        description: formatFlags(flags),
         icon: <FlagIcon size={14} weight="duotone" />,
         onClear: () => setFlags([]),
       });
@@ -115,8 +99,8 @@ export function FilterSearchInput() {
 
       list.push({
         key: "size",
-        label: `${op} ${size.value}`,
-        icon: <ScalesIcon size={14} weight="duotone" />,
+        label: `${op} ${size.value.toLocaleString()} B`,
+        icon: <HardDriveIcon size={14} weight="duotone" />,
         onClear: () => setSize(null),
       });
     }
@@ -124,8 +108,8 @@ export function FilterSearchInput() {
     if (exts.length > 0) {
       list.push({
         key: "exts",
-        label: exts.join(", "),
-        icon: <PencilSimpleIcon size={14} weight="duotone" />,
+        label: exts.join(", ").toUpperCase(),
+        icon: <FileImageIcon size={14} weight="duotone" />,
         onClear: () => setExts([]),
       });
     }
@@ -133,7 +117,7 @@ export function FilterSearchInput() {
     if (edited !== null) {
       list.push({
         key: "edited",
-        label: edited ? "Yes" : "No",
+        label: edited ? "Edited" : "Unedited",
         icon: <PencilSimpleIcon size={14} weight="duotone" />,
         onClear: () => setEdited(null),
       });
@@ -141,8 +125,6 @@ export function FilterSearchInput() {
 
     return list;
   }, [
-    hasActiveFilters,
-    currentFolder,
     rating,
     setRating,
     flags,
@@ -153,45 +135,84 @@ export function FilterSearchInput() {
     setExts,
     edited,
     setEdited,
-    isFocused,
   ]);
 
-  const handleBlur = () => {
-    setIsFocused(false);
-  };
-
-  const handleFocus = () => {
-    setIsFocused(true);
-  };
-
+  const showClear = chips.length > 0 || Boolean(search);
+  const showFolder = !chips.length && isFocused && currentFolder;
   const visibleChips = chips.slice(0, 2);
-  const hiddenChipCount = Math.max(0, chips.length - visibleChips.length);
+  const overflow = chips.slice(visibleChips.length);
 
   return (
     <InputGroup
       className="editor-control-surface h-10 min-h-10 min-w-0 flex-1 rounded-2xl px-3"
       variant="secondary"
     >
-      <InputGroup.Prefix className="min-w-0 gap-2 border-0 p-0">
+      <InputGroup.Prefix className="min-w-0 max-w-[62%] justify-start gap-1 border-0 p-0">
         {chips.length ? (
-          <div className="flex max-w-[58%] shrink-0 items-center gap-1 overflow-hidden">
+          <>
             {visibleChips.map((chip) => (
               <FilterChip
                 key={chip.key}
+                description={chip.description}
                 icon={chip.icon}
                 label={chip.label}
-                onClear={chip.onClear}
+                onClear={() => {
+                  chip.onClear();
+                  input.current?.focus();
+                }}
               />
             ))}
-            {hiddenChipCount > 0 ? (
-              <span
-                aria-label={`${hiddenChipCount} more active filters`}
-                className="shrink-0 text-[11px] font-medium text-zinc-400"
-              >
-                +{hiddenChipCount}
-              </span>
+            {overflow.length ? (
+              <Dropdown>
+                <Dropdown.Trigger
+                  aria-label={`${overflow.length} more active filters`}
+                  className="editor-focus-ring shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10"
+                >
+                  +{overflow.length}
+                </Dropdown.Trigger>
+                <Dropdown.Popover
+                  className="next-photo-menu editor-tooltip min-w-44 rounded-lg p-1"
+                  placement="bottom"
+                >
+                  <Dropdown.Menu aria-label="More active filters">
+                    <Dropdown.Section aria-label="Remove a filter">
+                      <Header>Remove a filter</Header>
+                      {overflow.map(({ key, icon, label, onClear }) => (
+                        <Dropdown.Item
+                          key={key}
+                          shouldCloseOnSelect
+                          id={key}
+                          textValue={label}
+                          onAction={() => {
+                            onClear();
+                            // The last removal unmounts the trigger. Wait for the menu focus trap to release.
+                            if (overflow.length === 1) {
+                              requestAnimationFrame(() =>
+                                input.current?.focus(),
+                              );
+                            }
+                          }}
+                        >
+                          {icon}
+                          <Label className="max-w-48 truncate">{label}</Label>
+                          <XIcon
+                            aria-hidden="true"
+                            className="ml-auto"
+                            size={12}
+                          />
+                        </Dropdown.Item>
+                      ))}
+                    </Dropdown.Section>
+                  </Dropdown.Menu>
+                </Dropdown.Popover>
+              </Dropdown>
             ) : null}
-          </div>
+          </>
+        ) : showFolder ? (
+          <FilterChip
+            icon={<FolderSimpleIcon size={14} weight="duotone" />}
+            label={currentFolder}
+          />
         ) : (
           <MagnifyingGlassIcon
             aria-hidden="true"
@@ -202,16 +223,21 @@ export function FilterSearchInput() {
       </InputGroup.Prefix>
 
       <InputGroup.Input
+        ref={input}
         aria-label="Search photos"
         className="min-w-[72px] px-2 text-xs text-zinc-100 placeholder:text-zinc-500"
         id="file-search"
         placeholder={
-          currentFolder ? `Search ${currentFolder}` : "Search photos"
+          chips.length || showFolder
+            ? "Search"
+            : currentFolder
+              ? `Search ${currentFolder}`
+              : "Search photos"
         }
         value={search}
-        onBlur={handleBlur}
+        onBlur={() => setIsFocused(false)}
         onChange={(event) => setSearch(event.target.value)}
-        onFocus={handleFocus}
+        onFocus={() => setIsFocused(true)}
       />
 
       {showClear ? (
@@ -223,7 +249,10 @@ export function FilterSearchInput() {
             size="sm"
             variant="ghost"
             onMouseDown={(event) => event.preventDefault()}
-            onPress={clearFilters}
+            onPress={() => {
+              clearFilters();
+              input.current?.focus();
+            }}
           >
             <XCircleIcon size={16} weight="duotone" />
           </Button>

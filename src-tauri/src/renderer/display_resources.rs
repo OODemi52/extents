@@ -84,6 +84,11 @@ impl DisplayResources {
             .update(queue, scale, offset_x, offset_y, checkerboard_enabled);
     }
 
+    pub(super) fn set_clipping(&mut self, queue: &wgpu::Queue, shadows: bool, highlights: bool) {
+        self.transform_buffer
+            .set_clipping(queue, shadows, highlights);
+    }
+
     /// Draws the current image quad into the active render pass.
     pub(super) fn draw<'pass>(&'pass self, render_pass: &mut wgpu::RenderPass<'pass>) {
         render_pass.set_pipeline(&self.pipeline.pipeline);

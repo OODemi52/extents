@@ -6,16 +6,17 @@ import { api } from "@/services/api";
 
 export function useSyncActiveSidecar() {
   const sidecar = useActiveSidecarStore((state) => state.sidecar);
+  const path = useActiveSidecarStore((state) => state.imagePath);
 
   useEffect(() => {
-    if (sidecar === null) {
+    if (sidecar === null || path === null) {
       return;
     }
 
     api.sidecar
-      .syncSidecar({ sidecar })
+      .syncSidecar({ path, sidecar })
       .catch((error) =>
         console.error("[active-sidecar] Failed to sync active sidecar:", error),
       );
-  }, [sidecar]);
+  }, [path, sidecar]);
 }

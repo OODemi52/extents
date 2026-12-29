@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Input, Slider } from "@heroui/react";
+import { useEffect, useMemo, useState } from "react";
+import { Slider } from "@heroui/react";
+
+import { SliderHeading } from "./slider-heading";
 
 interface CenteredSliderProps {
   range: number;
+  step?: number;
   label: string;
   fillColor?: string;
   trackColor?: string;
@@ -22,6 +25,7 @@ const TRACK_GRADIENTS: Record<string, string> = {
 
 export function CenteredSlider({
   range = 1,
+  step = 0.01,
   fillColor = "bg-white",
   trackColor,
   label,
@@ -30,9 +34,6 @@ export function CenteredSlider({
   onValueChange,
 }: CenteredSliderProps) {
   const [value, setValue] = useState(defaultValue);
-  const [draftValue, setDraftValue] = useState("");
-  const [isEditingValue, setIsEditingValue] = useState(false);
-  const valueInputRef = useRef<HTMLInputElement>(null);
   const hasCustomTrack = Boolean(trackColor);
   const trackGradient = useMemo(
     () => (trackColor ? TRACK_GRADIENTS[trackColor] : undefined),
@@ -44,63 +45,13 @@ export function CenteredSlider({
 
   useEffect(() => {
     setValue(defaultValue);
-    setIsEditingValue(false);
-    setDraftValue("");
   }, [defaultValue]);
 
-  useEffect(() => {
-    if (!isEditingValue) return;
-
-    valueInputRef.current?.focus();
-    valueInputRef.current?.select();
-  }, [isEditingValue]);
-
-  const resetValue = () => {
-    setValue(0);
-    setIsEditingValue(false);
-    setDraftValue("");
-    onValueChange?.(0);
+  const changeValue = (next: number) => {
+    setValue(next);
+    onValueChange?.(next);
   };
-
-  const startEditingValue = () => {
-    setDraftValue(value.toFixed(2));
-    setIsEditingValue(true);
-  };
-
-  const cancelEditingValue = () => {
-    setIsEditingValue(false);
-    setDraftValue("");
-  };
-
-  const commitDraftValue = () => {
-    const normalizedValue = draftValue.trim().replace(",", ".");
-    const parsedValue = Number(normalizedValue);
-
-    if (!normalizedValue || !Number.isFinite(parsedValue)) {
-      cancelEditingValue();
-
-      return;
-    }
-
-    const nextValue =
-      Math.round(Math.max(-range, Math.min(range, parsedValue)) * 100) / 100;
-
-    setValue(nextValue);
-    setIsEditingValue(false);
-    setDraftValue("");
-    if (nextValue !== value) {
-      onValueChange?.(nextValue);
-    }
-  };
-
-  const formatValue = (nextValue: number | number[]) => {
-    const numericValue = Array.isArray(nextValue)
-      ? (nextValue[0] ?? 0)
-      : nextValue;
-    const prefix = numericValue > 0 ? "+" : "";
-
-    return `${prefix}${numericValue.toFixed(2)}${unit ? ` ${unit}` : ""}`;
-  };
+  const resetValue = () => changeValue(0);
 
   return (
     <Slider
@@ -108,7 +59,7 @@ export function CenteredSlider({
       className="grid gap-0.5 pb-1"
       maxValue={range}
       minValue={-range}
-      step={0.01}
+      step={step}
       style={
         trackGradient
           ? ({
@@ -122,99 +73,21 @@ export function CenteredSlider({
           ? (nextValue[0] ?? 0)
           : nextValue;
 
-        setValue(value);
-        onValueChange?.(value);
+        changeValue(value);
       }}
       onDoubleClick={resetValue}
     >
-      <div className="flex min-h-5 items-center justify-between gap-2">
-        {(() => {
-          const canReset = Math.abs(value) >= 0.0001;
-
-          return (
-            <button
-              aria-label={`Reset ${label.toLowerCase()}`}
-              className={`editor-focus-ring group relative h-5 min-w-0 bg-transparent p-0 text-left text-xs font-medium text-zinc-300 transition-colors ${
-                canReset
-                  ? "cursor-pointer hover:text-zinc-100"
-                  : "cursor-default"
-              }`}
-              disabled={!canReset}
-              type="button"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                resetValue();
-              }}
-            >
-              <span
-                className={
-                  canReset
-                    ? "transition-opacity group-hover:opacity-0 group-focus:opacity-0"
-                    : undefined
-                }
-              >
-                {label}
-              </span>
-              {canReset ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-0 flex items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus:opacity-100"
-                >
-                  Reset
-                </span>
-              ) : null}
-            </button>
-          );
-        })()}
-        <span className="flex items-center">
-          {isEditingValue ? (
-            <Input
-              ref={valueInputRef}
-              aria-label={`Set ${label.toLowerCase()}`}
-              className="slider-value-input h-5 w-[52px] shrink-0 rounded-md border border-transparent bg-white/[0.06] px-1 py-0 text-right text-[11px] font-medium leading-none tabular-nums text-zinc-100 shadow-none focus:bg-white/[0.08]"
-              inputMode="decimal"
-              value={draftValue}
-              variant="secondary"
-              onBlur={commitDraftValue}
-              onChange={(event) => setDraftValue(event.target.value)}
-              onDoubleClick={(event) => event.stopPropagation()}
-              onFocus={(event) => event.target.select()}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitDraftValue();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancelEditingValue();
-                }
-              }}
-            />
-          ) : (
-            <button
-              aria-label={`Edit ${label.toLowerCase()} value`}
-              className="editor-focus-ring h-5 w-[52px] shrink-0 cursor-text rounded-md bg-transparent p-0 text-right text-[10px] font-medium leading-none tabular-nums text-zinc-300"
-              type="button"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                startEditingValue();
-              }}
-              onDoubleClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-            >
-              <output className="pointer-events-none block w-full">
-                {formatValue(value)}
-              </output>
-            </button>
-          )}
-        </span>
-      </div>
-
+      <SliderHeading
+        label={label}
+        maximum={range}
+        minimum={-range}
+        resetValue={0}
+        step={step}
+        unit={unit}
+        value={value}
+        onChange={changeValue}
+        onReset={resetValue}
+      />
       <Slider.Track className="relative h-5 w-full border-x-[0.75rem] border-x-transparent bg-transparent">
         <span
           aria-hidden="true"

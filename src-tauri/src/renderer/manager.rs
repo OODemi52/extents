@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use log::{info, warn};
 use tauri::WebviewWindow;
@@ -8,9 +8,12 @@ use super::image_load::{
     set_requested_input_from_path, spawn_full_image_load, swap_requested_input,
 };
 use super::input::Input;
+use super::inspection::{DisplayScope, DisplayScopeKind, GamutScope};
+use super::processing_graph::PendingScope;
 use super::renderer::Renderer;
 use super::schedule::RenderState;
-use crate::core::editing::EditRecipe;
+use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
+use crate::core::sidecar::Sidecar;
 
 pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 
@@ -34,6 +37,19 @@ impl RendererManager {
         match handle.lock() {
             Ok(manager) => Ok(manager),
             Err(error) => Err(format!("Renderer manager lock poisoned: {error}")),
+        }
+    }
+
+    /// Presentation runs again on the next animation frame if a source upload owns the renderer.
+    pub fn try_lock_frame(
+        handle: &RendererManagerHandle,
+    ) -> Result<Option<MutexGuard<'_, RendererManager>>, String> {
+        match handle.try_lock() {
+            Ok(manager) => Ok(Some(manager)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Poisoned(error)) => {
+                Err(format!("Renderer manager lock poisoned: {error}"))
+            }
         }
     }
 
@@ -69,6 +85,7 @@ impl RendererManager {
     pub fn load_image(
         handle: RendererManagerHandle,
         path: String,
+        sidecar: Option<&Sidecar>,
         preview_path: Option<String>,
         viewport_x: f32,
         viewport_y: f32,
@@ -89,7 +106,7 @@ impl RendererManager {
 
             renderer.update_proxy_viewport(viewport_x, viewport_y, viewport_width, viewport_height);
 
-            let request_id = renderer.begin_image_request();
+            let request_id = renderer.begin_image_request(&path, sidecar);
             info!(
                 "[RendererManager] Image request {} defer_full={} preview={}",
                 request_id, defer_full_image_load, preview_label
@@ -175,6 +192,12 @@ impl RendererManager {
         }
     }
 
+    pub fn set_clipping_preview(&mut self, shadows: bool, highlights: bool) {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_clipping_preview(shadows, highlights);
+        }
+    }
+
     /// Returns whether the current render schedule allows a frame.
     pub fn should_render_frame(&self) -> bool {
         match self.renderer.as_ref() {
@@ -234,10 +257,9 @@ impl RendererManager {
     }
 
     /// Applies sidecar recipe parameters and renders.
-    pub fn sync_sidecar(&mut self, recipe: &EditRecipe) {
+    pub fn sync_sidecar(&mut self, path: Option<&str>, sidecar: &Sidecar) {
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.update_edit_recipe(recipe);
-            renderer.render();
+            renderer.sync_source_recipe(path, sidecar);
         }
     }
 
@@ -246,13 +268,100 @@ impl RendererManager {
         request_id: u64,
         input: Input,
         input_build_ms: Option<f64>,
+        full_path: Option<&str>,
+        saved: Option<&Sidecar>,
     ) {
         if let Some(renderer) = self.renderer.as_mut() {
             if renderer.is_request_active(request_id) {
-                renderer.set_input(input, input_build_ms);
+                renderer.set_input(input, input_build_ms, full_path, saved);
                 renderer.render();
             }
         }
+    }
+
+    pub fn pick_white_balance(&self, path: &str, x: f32, y: f32) -> Result<WhiteBalance, String> {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return Err("The photo renderer is not ready.".to_owned());
+        };
+        renderer
+            .pick_white_balance(path, x, y)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn full_source_path(&self) -> Option<&str> {
+        self.renderer.as_ref().and_then(Renderer::full_source_path)
+    }
+
+    pub fn gamut_scope(
+        handle: &RendererManagerHandle,
+        path: &str,
+        recipe: Option<&EditRecipe>,
+        version: ProcessVersion,
+    ) -> Result<Option<GamutScope>, String> {
+        Self::capture_scope(handle, path, recipe, version, None, |renderer| {
+            renderer.enqueue_gamut_scope(path)
+        })
+    }
+
+    pub fn display_scope(
+        handle: &RendererManagerHandle,
+        path: &str,
+        recipe: Option<&EditRecipe>,
+        version: ProcessVersion,
+        kind: DisplayScopeKind,
+    ) -> Result<Option<DisplayScope>, String> {
+        Self::capture_scope(handle, path, recipe, version, Some(kind), |renderer| {
+            renderer.enqueue_display_scope(path, kind)
+        })
+    }
+
+    /// With no expected recipe, capture the latest rendered edit, including during a drag.
+    fn capture_scope<T>(
+        handle: &RendererManagerHandle,
+        path: &str,
+        recipe: Option<&EditRecipe>,
+        version: ProcessVersion,
+        kind: Option<DisplayScopeKind>,
+        enqueue: impl FnOnce(&mut Renderer) -> PendingScope<T>,
+    ) -> Result<Option<T>, String> {
+        let (pending, generation) = loop {
+            let mut manager = Self::lock(handle)?;
+            let Some(renderer) = manager.renderer.as_mut() else {
+                return Ok(None);
+            };
+            if !renderer.is_scope_source_selected(path) {
+                return Ok(None);
+            }
+            if let Some(prepare) = renderer.cold_scope(kind) {
+                drop(manager);
+                prepare();
+                continue;
+            }
+            let Some(generation) = renderer.scope_request(path, recipe, version) else {
+                return Ok(None);
+            };
+            break (enqueue(renderer), generation);
+        };
+        let scope = pending.finish().map_err(|error| format!("{error:#}"))?;
+        let manager = Self::lock(handle)?;
+        let latest = manager
+            .renderer
+            .as_ref()
+            .and_then(|r| r.scope_request(path, None, version));
+        Ok((latest == Some(generation)).then_some(scope))
+    }
+
+    pub fn source_white_balance(
+        &self,
+        path: &str,
+        recipe: &EditRecipe,
+    ) -> Option<WhiteBalanceInspection> {
+        if self.full_source_path() != Some(path) {
+            return None;
+        }
+        self.renderer
+            .as_ref()
+            .map(|renderer| renderer.inspect_white_balance(recipe))
     }
 
     pub(super) fn complete_image_request(&mut self, request_id: u64) {
@@ -304,12 +413,13 @@ impl RendererManager {
             return Err("Renderer not initialized".to_string());
         };
 
-        renderer.update_edit_recipe(recipe);
+        let version = renderer.process_version();
+        renderer.update_edit_recipe(recipe, version);
         let capture_result = renderer
             .capture_display_output_png(path)
             .map_err(|error| error.to_string());
 
-        renderer.update_edit_recipe(restore_recipe);
+        renderer.update_edit_recipe(restore_recipe, version);
         capture_result
     }
 }

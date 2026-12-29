@@ -1,50 +1,35 @@
 import { ListBox, Select } from "@heroui/react";
+import { CheckIcon } from "@phosphor-icons/react";
 
 import { useFilterStore } from "../../stores/filter-store";
 
 const options = [
-  { key: "yes", label: "Yes" },
-  { key: "no", label: "No" },
+  { key: "all", label: "Any status", value: null },
+  { key: "yes", label: "Edited", value: true },
+  { key: "no", label: "Unedited", value: false },
 ];
 
 export function EditedFilter() {
   const setEdited = useFilterStore((state) => state.setEdited);
   const edited = useFilterStore((state) => state.edited);
 
-  const handleChange = (key: string | number | null) => {
-    if (!key) {
-      setEdited(null);
-
-      return;
-    }
-
-    if (key === "yes") {
-      setEdited(edited === true ? null : true);
-
-      return;
-    }
-
-    if (key === "no") {
-      setEdited(edited === false ? null : false);
-    }
-  };
-
-  const selectedValue = edited === null ? null : edited ? "yes" : "no";
-
   return (
     <Select
       aria-label="Filter by edit status"
       className="w-28"
-      placeholder="Edited"
-      value={selectedValue}
+      value={options.find((item) => item.value === edited)?.key}
       variant="secondary"
-      onChange={handleChange}
+      onChange={(key) =>
+        setEdited(options.find((item) => item.key === key)?.value ?? null)
+      }
     >
       <Select.Trigger className="editor-control-surface h-9 min-h-9 rounded-[16px] shadow-none">
-        <Select.Value className="text-xs text-zinc-300" />
-        <Select.Indicator className="text-zinc-500" />
+        <Select.Value className="text-xs text-zinc-300">
+          {edited === null ? "Edit status" : edited ? "Edited" : "Unedited"}
+        </Select.Value>
+        <Select.Indicator className="text-zinc-400" />
       </Select.Trigger>
-      <Select.Popover className="editor-tooltip rounded-xl p-1">
+      <Select.Popover className="next-photo-menu editor-tooltip min-w-36 rounded-xl p-1">
         <ListBox>
           {options.map((option) => (
             <ListBox.Item
@@ -54,6 +39,14 @@ export function EditedFilter() {
               textValue={option.label}
             >
               {option.label}
+              {edited === option.value ? (
+                <CheckIcon
+                  aria-hidden="true"
+                  className="ml-auto"
+                  size={14}
+                  weight="bold"
+                />
+              ) : null}
             </ListBox.Item>
           ))}
         </ListBox>

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use image::ImageReader;
 use log::error;
 use serde::Serialize;
@@ -84,21 +82,19 @@ pub async fn get_histogram(
 pub fn prefetch_thumbnails(paths: Vec<String>, app_handle: tauri::AppHandle) -> Result<(), String> {
     let cache_manager = app_handle.state::<CacheManager>();
 
-    let base_cache_path = cache_manager.base_cache_path.clone();
     let thumbnail_pool = cache_manager.thumbnail_pool();
     let inflight_thumbnail_generation_map = cache_manager.inflight_thumbnail_generation_map();
     let raw_prefetch_limiter = cache_manager.raw_prefetch_limiter();
 
-    let cache_subdirectory = base_cache_path.join(CacheType::Thumbnail.sub_directory());
-
     std::thread::spawn(move || {
+        let cache_manager = app_handle.state::<CacheManager>();
         thumbnail_pool.install(|| {
             use rayon::prelude::*;
             use tokio::sync::watch;
 
             paths.par_iter().for_each(|path| {
                 let raw_prefetch_limiter = raw_prefetch_limiter.clone();
-                match get_cache_path_direct(path, &cache_subdirectory) {
+                match cache_manager.get_cache_path(path, CacheType::Thumbnail) {
                     Ok(cache_path) => {
                         if !cache_path.exists() {
                             let inflight_sender = {
@@ -145,48 +141,4 @@ pub fn prefetch_thumbnails(paths: Vec<String>, app_handle: tauri::AppHandle) -> 
     });
 
     Ok(())
-}
-
-fn get_cache_path_direct(
-    original_path: &str,
-    cache_dir: &std::path::Path,
-) -> Result<PathBuf, String> {
-    use std::time::SystemTime;
-
-    let path = std::path::Path::new(original_path);
-
-    let metadata = match std::fs::metadata(path)
-        .map_err(|error| format!("Failed to get metadata: {}", error))
-    {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
-    let modification_time = match metadata
-        .modified()
-        .map_err(|error| format!("File system doesn't support modification time: {}", error))
-    {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    };
-
-    let modification_time_secs = match modification_time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|error| format!("System time error: {}", error))
-    {
-        Ok(value) => value,
-        Err(error) => return Err(std::convert::From::from(error)),
-    }
-    .as_secs();
-
-    let mut hasher = blake3::Hasher::new();
-
-    hasher.update(original_path.as_bytes());
-    hasher.update(&modification_time_secs.to_le_bytes());
-
-    let hash = hasher.finalize();
-
-    let cache_filename = format!("{}.jpg", hash.to_hex());
-
-    Ok(cache_dir.join(cache_filename))
 }

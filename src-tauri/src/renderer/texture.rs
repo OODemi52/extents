@@ -19,7 +19,9 @@ impl ImageTexture {
             device,
             queue,
             "Source Image Texture",
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             IMAGE_TEXTURE_FORMAT,
         )
     }
@@ -71,8 +73,26 @@ impl ImageTexture {
             label,
             wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             IMAGE_TEXTURE_FORMAT,
+        )
+    }
+
+    /// Small two-channel float textures used by tonal guidance, not RGB output.
+    pub(super) fn new_tonal_analysis(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+    ) -> Self {
+        Self::new(
+            device,
+            queue,
+            label,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            wgpu::TextureFormat::Rg32Float,
         )
     }
 
@@ -214,12 +234,20 @@ fn upload_texels(
     height: u32,
 ) {
     let upload_bytes;
+    let rg_bytes;
     let bytes;
     let bytes_per_row;
 
     if format == wgpu::TextureFormat::Rgba16Float {
         upload_bytes = convert_texels_to_f16(texels);
         bytes = cast_slice(&upload_bytes);
+        bytes_per_row = 8 * width;
+    } else if format == wgpu::TextureFormat::Rg32Float {
+        rg_bytes = texels
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[0], pixel[1]])
+            .collect::<Vec<_>>();
+        bytes = cast_slice(&rg_bytes);
         bytes_per_row = 8 * width;
     } else {
         bytes = cast_slice(texels);

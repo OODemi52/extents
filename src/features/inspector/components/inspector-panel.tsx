@@ -1,6 +1,7 @@
 import { Skeleton } from "@heroui/react";
 
 import { GraphInspectionSection } from "./graph/graph-inspection-section";
+import { ScopesPanel } from "./scopes/scopes-panel";
 import { CheckpointDetailPanel } from "./checkpoints/checkpoint-detail-panel";
 import { CheckpointSection } from "./checkpoints/checkpoint-section";
 import { ImageInspectionSection } from "./image/image-inspection-section";
@@ -64,6 +65,7 @@ function InspectorPanelContent() {
           ) : hasImage ? (
             <>
               <ImageInspectionSection image={image} />
+              <ScopesPanel collapsible />
               <RawMetadataSection raw={image?.raw ?? null} />
               <PipelineInspectionSection pipeline={pipeline} />
               <GraphInspectionSection textures={textures} />

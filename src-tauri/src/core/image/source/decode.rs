@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use image::RgbaImage;
+use image::ImageReader;
 
 use super::{ImageSource, RasterSource, RawSource};
 use crate::core::image::decode::is_supported_raw_extension;
@@ -10,8 +10,7 @@ use crate::core::image::orientation::{
 /// Decodes an image file into source-domain image data.
 ///
 /// This is the source-side ingest entry point for the GPU development path. It
-/// classifies the file, decodes source samples, and preserves source metadata
-/// without converting into the processing pipeline working representation.
+/// preserves RAW camera samples and interprets a raster's embedded color profile.
 pub fn decode_source_from_path(path: &str) -> Result<ImageSource> {
     if is_supported_raw_extension(path) {
         let raw = match decode_raw_source(path) {
@@ -30,38 +29,21 @@ pub fn decode_source_from_path(path: &str) -> Result<ImageSource> {
     Ok(ImageSource::Raster(raster))
 }
 
-/// Decodes a raster file into source-domain raster data.
-///
-/// Raster sources currently follow the app's existing decode contract and
-/// collapse decoded samples to RGBA8. ICC profile preservation and higher
-/// source precision should widen this later.
+/// Decode stored precision and interpret any embedded ICC profile before editing.
 fn decode_raster_source(path: &str) -> Result<RasterSource> {
-    let pixels = match decode_raster_file(path) {
-        Ok(pixels) => pixels,
+    let reader = match ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .with_context(|| format!("Could not open raster {path}"))
+    {
+        Ok(reader) => reader,
         Err(error) => return Err(error),
     };
-
     let orientation = match resolve_raster_file_orientation(path) {
         Ok(orientation) => orientation,
         Err(error) => return Err(error),
     };
-
-    match RasterSource::from_rgba8(pixels, orientation, None) {
-        Ok(source) => Ok(source),
-        Err(error) => Err(error),
-    }
-}
-
-/// Decodes a raster image file into an RGBA8 pixel buffer.
-fn decode_raster_file(path: &str) -> Result<RgbaImage> {
-    let image_result = image::open(path);
-
-    let image = match image_result.with_context(|| format!("Failed to decode image: {}", path)) {
-        Ok(image) => image,
-        Err(error) => return Err(error),
-    };
-
-    Ok(image.into_rgba8())
+    RasterSource::decode(reader, orientation)
+        .with_context(|| format!("Failed to import raster {path}"))
 }
 
 /// Decodes a RAW file into source-domain RAW sensor data.

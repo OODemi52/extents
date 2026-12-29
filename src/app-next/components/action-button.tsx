@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { IconContext } from "@phosphor-icons/react";
 import { Button } from "@heroui/react";
 
 import { ControlTooltip } from "./control-tooltip";
@@ -44,7 +45,11 @@ export function ActionButton({
         variant="ghost"
         onPress={onPress}
       >
-        {children}
+        <IconContext.Provider
+          value={{ weight: active ? "duotone" : "regular" }}
+        >
+          {children}
+        </IconContext.Provider>
       </Button>
     </ControlTooltip>
   );

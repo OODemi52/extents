@@ -33,8 +33,17 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
   let pixel = vec2<i32>(i32(global_id.x), i32(global_id.y));
   let source_color = textureLoad(source_texture, pixel, 0);
-  let linear_srgb = srgb_to_linear_srgb(source_color.rgb);
-  let working_color = linear_srgb_to_linear_rec2020(linear_srgb);
+  var working_color = source_color.rgb;
+  if (development_parameters.raster_is_working == 0u) {
+    working_color = linear_srgb_to_linear_rec2020(srgb_to_linear_srgb(source_color.rgb));
+  }
+  if (development_parameters.white_balance.w != 0.0) {
+    working_color = vec3<f32>(
+      dot(development_parameters.camera_to_working_red.xyz, working_color),
+      dot(development_parameters.camera_to_working_green.xyz, working_color),
+      dot(development_parameters.camera_to_working_blue.xyz, working_color)
+    );
+  }
 
   textureStore(output_texture, pixel, vec4<f32>(working_color, source_color.a));
 }

@@ -1,9 +1,14 @@
 import { memo } from "react";
 import { Dropdown, Header, Label, Separator } from "@heroui/react";
 import {
-  ArrowsDownUpIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  FileImageIcon,
+  HardDriveIcon,
   SortAscendingIcon,
   SortDescendingIcon,
+  StarIcon,
+  TextAaIcon,
 } from "@phosphor-icons/react";
 
 import { ControlTooltip } from "./control-tooltip";
@@ -13,35 +18,43 @@ import {
   type SortField,
 } from "@/features/filter/stores/filter-store";
 
-const SORT_FIELDS: { key: SortField; label: string }[] = [
-  { key: "name", label: "Name" },
-  { key: "size", label: "Size" },
-  { key: "ext", label: "Extension" },
-  { key: "rating", label: "Rating" },
-];
+const SORT_FIELDS = [
+  { key: "name", label: "File name", icon: TextAaIcon },
+  { key: "size", label: "File size", icon: HardDriveIcon },
+  { key: "ext", label: "Extension", icon: FileImageIcon },
+  { key: "rating", label: "Rating", icon: StarIcon },
+] as const;
+
+function orderLabels(field: SortField) {
+  if (field === "rating") return ["Lowest first", "Highest first"];
+  if (field === "size") return ["Smallest first", "Largest first"];
+
+  return ["A to Z", "Z to A"];
+}
 
 export const CompactSortMenu = memo(function CompactSortMenu() {
   const sort = useFilterStore((state) => state.sort);
   const setSort = useFilterStore((state) => state.setSort);
-  const fieldLabel = SORT_FIELDS.find(
-    (field) => field.key === sort.field,
-  )?.label;
+  const fieldLabel =
+    SORT_FIELDS.find(({ key }) => key === sort.field)?.label ?? sort.field;
+  const [asc, desc] = orderLabels(sort.field);
   const reverse = sort.direction === "desc";
+  const DirectionIcon = reverse ? SortDescendingIcon : SortAscendingIcon;
 
   return (
     <Dropdown>
       <ControlTooltip
-        label={`Sort photos: ${fieldLabel}, ${reverse ? "descending" : "ascending"}`}
+        label={`Sort photos: ${fieldLabel}, ${reverse ? desc : asc}`}
       >
         <Dropdown.Trigger
           aria-label="Sort photos"
           className="next-compact-sort-trigger"
         >
-          <ArrowsDownUpIcon size={18} />
+          <DirectionIcon aria-hidden="true" size={20} />
         </Dropdown.Trigger>
       </ControlTooltip>
       <Dropdown.Popover
-        className="next-sort-popover editor-tooltip min-w-44 rounded-lg p-1"
+        className="next-photo-menu editor-tooltip min-w-44 rounded-lg p-1"
         placement="top start"
       >
         <Dropdown.Menu aria-label="Photo sorting">
@@ -58,14 +71,15 @@ export const CompactSortMenu = memo(function CompactSortMenu() {
               if (field) setSort({ field: field.key });
             }}
           >
-            <Header className="px-2 py-1 text-xs text-zinc-400">Sort by</Header>
-            {SORT_FIELDS.map(({ key, label }) => (
+            <Header>Sort by</Header>
+            {SORT_FIELDS.map(({ key, label, icon: Icon }) => (
               <Dropdown.Item
                 key={key}
-                shouldCloseOnSelect
                 id={key}
+                shouldCloseOnSelect={false}
                 textValue={label}
               >
+                <Icon aria-hidden="true" size={16} />
                 <Label>{label}</Label>
                 <Dropdown.ItemIndicator />
               </Dropdown.Item>
@@ -73,33 +87,23 @@ export const CompactSortMenu = memo(function CompactSortMenu() {
           </Dropdown.Section>
           <Separator />
           <Dropdown.Section
+            disallowEmptySelection
             aria-label="Sort direction"
-            selectedKeys={reverse ? ["reverse"] : []}
-            selectionMode="multiple"
+            selectedKeys={[sort.direction]}
+            selectionMode="single"
             onSelectionChange={(keys) => {
-              setSort({
-                direction:
-                  keys === "all" || keys.has("reverse") ? "desc" : "asc",
-              });
+              if (keys === "all") return;
+              setSort({ direction: keys.has("desc") ? "desc" : "asc" });
             }}
           >
-            <Dropdown.Item
-              id="reverse"
-              shouldCloseOnSelect={false}
-              textValue="Reverse order"
-            >
-              <Label className="flex-1">Reverse order</Label>
-              <span
-                aria-hidden="true"
-                className="flex shrink-0 text-zinc-400"
-                data-sort-direction={sort.direction}
-              >
-                {reverse ? (
-                  <SortDescendingIcon size={16} />
-                ) : (
-                  <SortAscendingIcon size={16} />
-                )}
-              </span>
+            <Dropdown.Item id="asc" textValue={asc}>
+              <ArrowUpIcon aria-hidden="true" size={16} />
+              <Label>{asc}</Label>
+              <Dropdown.ItemIndicator />
+            </Dropdown.Item>
+            <Dropdown.Item id="desc" textValue={desc}>
+              <ArrowDownIcon aria-hidden="true" size={16} />
+              <Label>{desc}</Label>
               <Dropdown.ItemIndicator />
             </Dropdown.Item>
           </Dropdown.Section>

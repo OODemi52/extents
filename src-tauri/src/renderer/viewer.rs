@@ -133,4 +133,59 @@ impl Viewer {
             checkerboard_enabled: self.checkerboard_enabled,
         })
     }
+
+    /// Inverts the displayed quad in physical window pixels. Uploaded textures already
+    /// include the source crop and orientation, so these indices address the shown image.
+    pub(super) fn source_pixel_at(
+        &self,
+        x: f32,
+        y: f32,
+        surface: [u32; 2],
+        image: [u32; 2],
+    ) -> Option<[u32; 2]> {
+        let view = self.viewport;
+        if image.contains(&0)
+            || x < view.x as f32
+            || y < view.y as f32
+            || x >= view.x as f32 + view.width as f32
+            || y >= view.y as f32 + view.height as f32
+        {
+            return None;
+        }
+        let transform = match self.transform_for_surface(surface[0], surface[1]) {
+            Some(transform) => transform,
+            None => return None,
+        };
+        let ndc_x = 2.0 * x / surface[0] as f32 - 1.0;
+        let ndc_y = 1.0 - 2.0 * y / surface[1] as f32;
+        let u =
+            0.5 + (ndc_x - transform.offset_x) / (2.0 * transform.scale * self.image_quad_scale_x);
+        let v =
+            0.5 - (ndc_y - transform.offset_y) / (2.0 * transform.scale * self.image_quad_scale_y);
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+            return None;
+        }
+        Some([(u * image[0] as f32) as u32, (v * image[1] as f32) as u32])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_inverts_fit_zoom_pan_and_excludes_letterbox_and_panels() {
+        let mut viewer = Viewer::new(1000, 800);
+        viewer.update_viewport(100.0, 150.0, 800.0, 500.0);
+        viewer.update_image_quad_scale(1.0, 0.625); // 2:1 image on a 1.25:1 surface
+        viewer.update_fit_scale(1000, 800);
+        let pixel = |v: &Viewer, x, y| v.source_pixel_at(x, y, [1000, 800], [2000, 1000]);
+        assert_eq!(pixel(&viewer, 500.0, 400.0), Some([1000, 500]));
+        assert_eq!(pixel(&viewer, 500.0, 180.0), None);
+        viewer.update_user_transform(2.0, 0.25, -0.4);
+        assert_eq!(pixel(&viewer, 600.3, 500.3), Some([1000, 500]));
+        assert_eq!(pixel(&viewer, 800.3, 300.3), Some([1250, 250]));
+        assert_eq!(pixel(&viewer, 920.0, 500.0), None);
+        assert_eq!(pixel(&viewer, f32::NAN, 500.0), None);
+    }
 }

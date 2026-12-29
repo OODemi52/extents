@@ -6,9 +6,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tauri::Manager;
 use tokio::sync::{watch, Semaphore};
+
+use crate::core::image::is_supported_raw_extension;
 
 #[derive(Clone, Copy, Deserialize)]
 pub enum CacheType {
@@ -117,32 +119,17 @@ impl CacheManager {
             Err(error) => return Err(std::convert::From::from(error)),
         };
 
-        let modification_time_secs = match modification_time
+        let modified = match modification_time
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|error| format!("System time is before UNIX EPOCH: {}", error))
         {
             Ok(value) => value,
-            Err(error) => return Err(std::convert::From::from(error)),
-        }
-        .as_secs();
+            Err(error) => return Err(error.into()),
+        };
 
         let cache_dir = self.base_cache_path.join(cache_type.sub_directory());
-
-        if !cache_dir.exists() {
-            fs::create_dir_all(&cache_dir).ok();
-        }
-
-        let mut hasher = blake3::Hasher::new();
-
-        hasher.update(original_path.as_bytes());
-
-        hasher.update(&modification_time_secs.to_le_bytes());
-
-        let hash = hasher.finalize();
-
-        let cache_filename = format!("{}.jpg", hash.to_hex());
-
-        Ok(cache_dir.join(cache_filename))
+        fs::create_dir_all(&cache_dir).map_err(|error| error.to_string())?;
+        Ok(cache_dir.join(cache_filename(original_path, modified, metadata.len())))
     }
 
     pub fn thumbnail_pool(&self) -> Arc<ThreadPool> {
@@ -233,5 +220,45 @@ impl CacheManager {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         }
+    }
+}
+
+fn cache_filename(path: &str, modified: Duration, byte_length: u64) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(path.as_bytes());
+    hasher.update(&modified.as_secs().to_le_bytes());
+    if !is_supported_raw_extension(path) {
+        // Old raster proxies contain the original encoded numbers with no ICC conversion.
+        hasher.update(b"raster-srgb-v1");
+        hasher.update(&modified.subsec_nanos().to_le_bytes());
+        hasher.update(&byte_length.to_le_bytes());
+    }
+    format!("{}.jpg", hasher.finalize().to_hex())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_managed_rasters_invalidate_legacy_and_same_second_cache_entries() {
+        let modified = Duration::new(42, 110);
+        let legacy = |path: &str| {
+            let mut hash = blake3::Hasher::new();
+            hash.update(path.as_bytes());
+            hash.update(&modified.as_secs().to_le_bytes());
+            format!("{}.jpg", hash.finalize().to_hex())
+        };
+        let current = cache_filename("source.JPG", modified, 123);
+        assert_ne!(current, legacy("source.JPG"));
+        assert_ne!(current, cache_filename("source.JPG", modified, 124));
+        assert_ne!(
+            current,
+            cache_filename("source.JPG", Duration::new(42, 120), 123)
+        );
+        assert_eq!(
+            legacy("source.CR3"),
+            cache_filename("source.CR3", modified, 123)
+        );
     }
 }

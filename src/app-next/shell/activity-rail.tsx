@@ -1,6 +1,6 @@
 import { memo } from "react";
 import {
-  ImageSquareIcon,
+  ImageIcon,
   MagnifyingGlassIcon,
   SquaresFourIcon,
 } from "@phosphor-icons/react";
@@ -39,7 +39,7 @@ export const ActivityRail = memo(function ActivityRail() {
         shortcut="D"
         onPress={() => setLayout("detail")}
       >
-        <ImageSquareIcon size={18} />
+        <ImageIcon size={18} />
       </ActionButton>
     </nav>
   );

@@ -9,7 +9,7 @@ import { AnimatedSidePanel } from "@/components/ui/animated-side-panel";
 import { EmptyState } from "@/components/ui/empty-state";
 import { BasicAdjustmentsPanel } from "@/features/edit-panel/basic-adjustments/components/basic-adjustments-panel";
 import { EditPanel } from "@/features/edit-panel/components/edit-panel";
-import { Histogram } from "@/features/histogram/components/histogram";
+import { ScopesPanel } from "@/features/inspector/components/scopes/scopes-panel";
 import { InfoPanel } from "@/features/info-panel/components/info-panel";
 import { useImageStore } from "@/store/image-store";
 import { EDIT_PANEL_DEFAULT_WIDTH, useLayoutStore } from "@/store/layout-store";
@@ -22,9 +22,7 @@ const Adjustments = memo(function Adjustments({ active }: { active: boolean }) {
 
   return (
     <div className="next-adjustments">
-      <div className="next-histogram">
-        <Histogram active={active && hasSelection} />
-      </div>
+      <ScopesPanel active={active && hasSelection} />
       <div className="next-adjustment-content">
         {hasSelection ? (
           <BasicAdjustmentsPanel active={active} />

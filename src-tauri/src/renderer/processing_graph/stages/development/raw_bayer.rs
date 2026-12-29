@@ -46,11 +46,9 @@ const CAMERA_TO_WORKING_LABELS: ImageComputeStageLabels = ImageComputeStageLabel
     pass: "RAW Camera To Working Stage Pass",
 };
 
-/// Baseline development pipeline for one-plane 2x2 Bayer RAW input.
-///
-/// This intentionally excludes highlight reconstruction and post-demosaic
-/// recovery so RAW color, exposure, and display behavior can be verified from a
-/// clean baseline before reintroducing highlight-specific logic.
+/// Develops one-plane 2x2 Bayer input. Current processing carries sensor
+/// clipping confidence through demosaic into white-balanced camera RGB, where
+/// saturated channels are reconstructed before the working-space transform.
 pub(in crate::renderer::processing_graph) struct RawBayerDevelopmentStage {
     normalized_bayer_texture: ImageTexture,
     camera_rgb_texture: ImageTexture,
@@ -60,6 +58,10 @@ pub(in crate::renderer::processing_graph) struct RawBayerDevelopmentStage {
 }
 
 impl RawBayerDevelopmentStage {
+    pub(super) fn camera_rgb(&self) -> &wgpu::Texture {
+        self.camera_rgb_texture.texture()
+    }
+
     /// Creates RAW Bayer development stages and their intermediate textures.
     pub(super) fn new(
         device: &wgpu::Device,
@@ -78,6 +80,8 @@ impl RawBayerDevelopmentStage {
             normalized_bayer_texture.view(),
             development_parameters_binding.clone(),
             IMAGE_TEXTURE_FORMAT,
+            None,
+            "cs_main",
         );
         let demosaic_stage = ImageComputeStage::new(
             device,
@@ -87,6 +91,8 @@ impl RawBayerDevelopmentStage {
             camera_rgb_texture.view(),
             development_parameters_binding.clone(),
             IMAGE_TEXTURE_FORMAT,
+            None,
+            "cs_main",
         );
         let camera_to_working_stage = ImageComputeStage::new(
             device,
@@ -96,6 +102,8 @@ impl RawBayerDevelopmentStage {
             output_view,
             development_parameters_binding,
             IMAGE_TEXTURE_FORMAT,
+            None,
+            "cs_main",
         );
 
         Self {
@@ -125,18 +133,21 @@ impl RawBayerDevelopmentStage {
             source_view,
             self.normalized_bayer_texture.view(),
             development_parameters_binding.clone(),
+            None,
         );
         self.demosaic_stage.rebind(
             device,
             self.normalized_bayer_texture.view(),
             self.camera_rgb_texture.view(),
             development_parameters_binding.clone(),
+            None,
         );
         self.camera_to_working_stage.rebind(
             device,
             self.camera_rgb_texture.view(),
             output_view,
             development_parameters_binding,
+            None,
         );
     }
 
@@ -144,6 +155,17 @@ impl RawBayerDevelopmentStage {
     pub(super) fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) {
         self.normalize_stage.run(device, queue, width, height);
         self.demosaic_stage.run(device, queue, width, height);
+        self.run_color(device, queue, width, height);
+    }
+
+    /// WB, recovery and the camera transform share the cached camera RGB.
+    pub(super) fn run_color(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) {
         self.camera_to_working_stage
             .run(device, queue, width, height);
     }

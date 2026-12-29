@@ -1,6 +1,13 @@
 use super::compute::{ImageComputeStage, ImageComputeStageLabels};
 use crate::renderer::texture::DISPLAY_TEXTURE_FORMAT;
 
+const SHADER: &str = concat!(
+    include_str!("../../../shaders/oklab.wgsl"),
+    include_str!("../../../shaders/display_gamut.wgsl"),
+    include_str!("../../../shaders/chroma.wgsl"),
+    include_str!("../../../shaders/output_transform.wgsl"),
+);
+
 const LABELS: ImageComputeStageLabels = ImageComputeStageLabels {
     bind_group_layout: "Output Transform Stage Bind Group Layout",
     pipeline_layout: "Output Transform Stage Pipeline Layout",
@@ -27,11 +34,13 @@ impl OutputTransformStage {
         let stage = ImageComputeStage::new(
             device,
             LABELS,
-            include_str!("../../../shaders/output_transform.wgsl"),
+            SHADER,
             source_view,
             output_view,
             output_transform_parameters_binding,
             DISPLAY_TEXTURE_FORMAT,
+            None,
+            "cs_main",
         );
 
         Self { stage }
@@ -50,6 +59,7 @@ impl OutputTransformStage {
             source_view,
             output_view,
             output_transform_parameters_binding,
+            None,
         );
     }
 
@@ -64,3 +74,7 @@ impl OutputTransformStage {
         self.stage.run(device, queue, width, height);
     }
 }
+
+#[cfg(test)]
+#[path = "chroma_tests.rs"]
+mod tests;
