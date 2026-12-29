@@ -11,7 +11,6 @@ use extents_lib::core::sidecar::{
 use extents_lib::renderer::offscreen::OffscreenImage;
 use extents_lib::renderer::output::{RenderSettings, RenderSize};
 
-#[path = "extents_cli/worker.rs"]
 mod worker;
 
 const USAGE: &str = r#"Usage: extents-cli render <image> --output <new.png> [--recipe <recipe.json>] [adjustments] [--process-version 1] [--max-long-edge <pixels> | --full-resolution]
