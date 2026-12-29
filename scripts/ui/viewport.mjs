@@ -25,6 +25,17 @@ await withEditor(async (page) => {
           state.finishLoad = resolve;
         });
       }
+      if (
+        state.delayTextures &&
+        (cmd === "swap_requested_texture" || cmd === "start_full_image_load")
+      ) {
+        await new Promise((resolve) => {
+          state.delayTextures[cmd] = resolve;
+        });
+      }
+      if (cmd === "swap_requested_texture") return [960, 640];
+      if (cmd === "start_full_image_load")
+        return { dimensions: [1280, 800], profileFallback: false };
       if (cmd === "suspend_renderer_presentation") state.suspended = true;
       if (
         cmd === "set_frame_opening" ||
@@ -88,7 +99,7 @@ await withEditor(async (page) => {
     assert.equal(suspended, false);
     assert.equal(resume.path, source.path);
     assert.equal(resume.requestId, source.requestId);
-    assert.equal(last.manual, scale !== 0.97);
+    assert.equal(last.manualSize !== null, scale !== 0.97);
     const frame = await page.locator(".next-main").boundingBox();
 
     assert.deepEqual(resume.frame.surface, Object.values(page.viewportSize()));
@@ -161,7 +172,7 @@ await withEditor(async (page) => {
   const { source, textures, log } = await page.evaluate(() => window.viewport);
   assert.equal(source.fitScale, 0.97);
   const firstB = log.find((v) => v.path === "B.png");
-  assert.equal(firstB.manual, false);
+  assert.equal(firstB.manualSize, null);
   assert.equal(source.viewportWidth, 944);
   assert.equal(firstB.width, source.viewportWidth);
   assert.deepEqual(source.frame, firstB.frame);
@@ -182,10 +193,10 @@ await withEditor(async (page) => {
   await frames();
   const lastTransform = () =>
     page.evaluate(() => window.viewport.log.findLast((e) => e.scale != null));
-  assert.equal((await lastTransform()).manual, true);
+  assert.deepEqual((await lastTransform()).manualSize, [700, 588]);
   await preview.press("Control+0");
   await frames();
-  assert.equal((await lastTransform()).manual, false);
+  assert.equal((await lastTransform()).manualSize, null);
   await page.evaluate(() => (window.viewport.busy = true));
   await resize(1190);
   await resize(1220);
@@ -299,4 +310,177 @@ await withEditor(async (page) => {
   console.log(
     "PASS a new photo resumes before the old view replies and stays fitted",
   );
+
+  const near = (value, expected) =>
+    assert.ok(
+      Math.abs(value - expected) < 1e-7,
+      JSON.stringify({ value, expected }),
+    );
+  const drag = async (dx, dy = 0) => {
+    await page.mouse.move(302, 295);
+    await page.mouse.down();
+    await page.mouse.move(302 + dx, 295 + dy, { steps: 3 });
+  };
+  await resize(1280);
+  await preview.press("Space");
+  await drag(640);
+  await page.mouse.up();
+  await drag(640);
+  await frames();
+  near((await lastTransform()).offsetX, 2);
+  // Reverse by less than the click threshold without releasing the pointer.
+  await page.mouse.move(940, 295);
+  await frames();
+  near((await lastTransform()).offsetX, 2 - (2 * 1.5) / 700);
+  await page.mouse.up();
+  console.log(
+    "PASS the first reverse drag responds immediately at the photo edge",
+  );
+
+  await preview.press("Control+0");
+  for (let i = 0; i < 4; i++) await preview.press("Control+=");
+  await drag(96, -14);
+  await page.mouse.up();
+  await frames();
+  const initial = await lastTransform();
+  const width = 700 * 0.97 * 1.1 ** 4;
+  near(initial.scale * 700, width);
+  near(initial.offsetX * 700, 144);
+  const wide = async () => {
+    await button("Adjustments").click();
+    await page.setViewportSize({ width: 1440, height: 600 });
+    await frames();
+    const rect = await preview.boundingBox();
+    assert.deepEqual([rect.width, rect.height], [1104, 388]);
+  };
+  const narrow = async () => {
+    await resize(1280);
+    await button("Adjustments").click();
+    await frames();
+  };
+  await wide();
+  const projected = await page.evaluate(() =>
+    window.ui.transform.getState().readVisible(),
+  );
+  near(projected.offsetX, 0);
+  near(projected.offsetY * 388, 14 * 1.5);
+  near(projected.scale * 388 * 1.6, width);
+  await narrow();
+  const restored = await lastTransform();
+  for (const key of ["manualSize", "scale", "offsetX", "offsetY"])
+    assert.deepEqual(restored[key], initial[key]);
+
+  await wide();
+  await preview.dispatchEvent("wheel", {
+    deltaX: -13,
+    deltaY: 12,
+    bubbles: true,
+    cancelable: true,
+  });
+  await frames();
+  const wheeled = await lastTransform();
+  assert.deepEqual(wheeled.manualSize, [1104, 388]);
+  near(wheeled.scale * 388 * 1.6, width);
+  near(wheeled.offsetX, 0);
+  near(wheeled.offsetY * 388, (14 + 12) * 1.5);
+  await narrow();
+  near((await lastTransform()).offsetX, 0);
+  await drag(-8);
+  await page.mouse.up();
+  await frames();
+  const moved = await lastTransform();
+  near(moved.offsetX * 700, -12);
+  near(moved.scale * 700, width);
+  console.log(
+    "PASS resize alone restores pan, a wheel on a fitting axis starts from center",
+  );
+
+  await page.evaluate(() => {
+    window.viewport.delayTextures = {};
+    window.ui.select(2);
+  });
+  await page.waitForFunction(
+    () => Object.keys(window.viewport.delayTextures).length === 2,
+  );
+  await preview.press("Control+-");
+  await resize(1120);
+  await page.evaluate(() =>
+    window.viewport.delayTextures.swap_requested_texture(),
+  );
+  await frames();
+  await resize(1250);
+  await page.evaluate(() =>
+    window.viewport.delayTextures.start_full_image_load(),
+  );
+  await ready("C.png");
+  const loaded = await lastTransform();
+  assert.deepEqual(loaded.manualSize, [700, 588]);
+  near(loaded.scale, 0.97 * 0.9);
+  await preview.press("Control+=");
+  await frames();
+  const zoomed = await lastTransform();
+  assert.deepEqual(zoomed.manualSize, [670, 588]);
+  near(zoomed.scale * 670, 0.97 * 0.9 * 700 * 1.1);
+  console.log(
+    "PASS delayed preview and full upload keep the manual zoom reference",
+  );
+
+  await preview.press("Control+0");
+  await resize(1440);
+  // A smaller opening can make the same magnification exceed 30 times
+  // the new Fit. One zoom-out step should still remove exactly ten percent.
+  await preview.evaluate((el) => {
+    for (let i = 0; i < 40; i++)
+      el.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -1 }));
+  });
+  await frames();
+  near((await lastTransform()).scale, 30);
+  await resize(940);
+  await preview.dispatchEvent("wheel", { ctrlKey: true, deltaY: 1 });
+  await frames();
+  near((await lastTransform()).scale * 360, 30 * 860 * 0.9);
+  console.log(
+    "PASS zoom steps preserve magnification beyond a resized Fit limit",
+  );
+
+  await resize(1280);
+  await preview.press("Control+0");
+  await preview.press("Space");
+  await frames();
+  await preview.evaluate((element) => {
+    const initial = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === initial) return;
+      observer.disconnect();
+      element.dispatchEvent(new WheelEvent("wheel", { deltaX: -24 }));
+    });
+    observer.observe(element);
+  });
+  await button("Adjustments").click();
+  await frames();
+  const firstPan = await lastTransform();
+  assert.deepEqual(firstPan.manualSize, [944, 588]);
+  near(firstPan.offsetX * 944, 36);
+  near(firstPan.scale * 588 * 1.6, 3 * 700);
+  console.log("PASS pan before the next panel draw uses the visible rectangle");
+
+  await preview.press("Control+0");
+  await frames();
+  await preview.evaluate((element) => {
+    window.viewport.delayTextures = null;
+    window.viewport.log.length = 0;
+    element.dispatchEvent(
+      new WheelEvent("wheel", { ctrlKey: true, deltaY: -1 }),
+    );
+    window.ui.select(1);
+  });
+  await ready("B.png");
+  await verify(0.97);
+  assert.equal(
+    await page.evaluate(() =>
+      window.viewport.log.some((v) => v.path === "B.png" && v.manualSize),
+    ),
+    false,
+  );
+  console.log("PASS an uncommitted wheel gesture belongs only to its photo");
 });

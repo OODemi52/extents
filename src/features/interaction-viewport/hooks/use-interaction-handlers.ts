@@ -6,13 +6,8 @@ import type {
 
 import { useCallback, useEffect, useRef } from "react";
 
-import {
-  CLICK_ZOOM_SCALE,
-  FIT_SCALE,
-  isFitScale,
-  MAX_SCALE,
-  MIN_SCALE,
-} from "../constants";
+import { CLICK_ZOOM_SCALE, FIT_SCALE, isFitScale } from "../constants";
+import { nextZoomScale } from "../manual-transform";
 
 const PAN_SPEED = 1.5;
 const WHEEL_COMMIT_DELAY_MS = 120;
@@ -20,16 +15,16 @@ const CLICK_MOVEMENT_THRESHOLD_PX = 4;
 const DISCRETE_ZOOM_DURATION_MS = 190;
 
 type InteractionHandlersOptions = {
-  commitTransform: (
-    transform: ImageTransform,
-    mode: ImageTransformMode,
-  ) => void;
+  commitTransform: (mode: ImageTransformMode) => void;
   enabled: boolean;
   getTransform: () => ImageTransform;
   imagePath: string | null;
   mode: ImageTransformMode;
   setMode: (mode: ImageTransformMode) => void;
-  updateTransform: (transform: ImageTransform) => void;
+  updateTransform: (
+    transform: ImageTransform,
+    mode: ImageTransformMode,
+  ) => void;
 };
 
 type TransformAnimationOptions = {
@@ -117,9 +112,6 @@ export function useInteractionHandlers(
   const activePointerIdRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
-  const dragViewportSizeRef = useRef<{ width: number; height: number } | null>(
-    null,
-  );
   const wheelCommitTimerRef = useRef<number | null>(null);
   const transformAnimationFrameRef = useRef<number | null>(null);
   const reducedMotionRef = useRef(false);
@@ -141,8 +133,8 @@ export function useInteractionHandlers(
     if (!interactionDirtyRef.current) return;
 
     interactionDirtyRef.current = false;
-    commitTransform(getTransform(), modeRef.current);
-  }, [clearWheelCommitTimer, commitTransform, getTransform]);
+    commitTransform(modeRef.current);
+  }, [clearWheelCommitTimer, commitTransform]);
 
   const cancelPendingTransform = useCallback(() => {
     clearWheelCommitTimer();
@@ -151,12 +143,10 @@ export function useInteractionHandlers(
 
   const applyLiveTransform = useCallback(
     (transform: ImageTransform) => {
-      if (transformsMatch(getTransform(), transform)) return;
-
       interactionDirtyRef.current = true;
-      updateTransform(transform);
+      updateTransform(transform, modeRef.current);
     },
-    [getTransform, updateTransform],
+    [updateTransform],
   );
 
   const setTransformMode = useCallback(
@@ -223,14 +213,15 @@ export function useInteractionHandlers(
 
       if (transformsMatch(from, target)) {
         interactionDirtyRef.current = false;
-        commitTransform(target, targetMode);
+        updateTransform(target, targetMode);
+        commitTransform(targetMode);
         setIdleCursor(target);
 
         return;
       }
 
       if (reducedMotionRef.current) {
-        applyLiveTransform(target);
+        applyLiveTransform({ ...target, manualSize: from.manualSize });
         commitPendingTransform();
         setIdleCursor(target);
 
@@ -251,7 +242,7 @@ export function useInteractionHandlers(
           options.anchor,
         );
 
-        applyLiveTransform(next);
+        applyLiveTransform({ ...next, manualSize: from.manualSize });
 
         if (linearProgress < 1) {
           transformAnimationFrameRef.current =
@@ -261,7 +252,7 @@ export function useInteractionHandlers(
         }
 
         transformAnimationFrameRef.current = null;
-        applyLiveTransform(target);
+        applyLiveTransform({ ...target, manualSize: from.manualSize });
         commitPendingTransform();
         setIdleCursor(target);
       };
@@ -278,6 +269,7 @@ export function useInteractionHandlers(
       getTransform,
       setIdleCursor,
       setTransformMode,
+      updateTransform,
     ],
   );
 
@@ -290,7 +282,6 @@ export function useInteractionHandlers(
     activePointerIdRef.current = null;
     pointerStartRef.current = null;
     lastPointerRef.current = null;
-    dragViewportSizeRef.current = null;
     setGlobalCursor(false);
 
     if (pointerId === null || !viewer?.hasPointerCapture?.(pointerId)) return;
@@ -373,14 +364,11 @@ export function useInteractionHandlers(
           ((wheelEvent.clientY - boundingRect.top) / boundingRect.height) * 2 -
           1
         );
-        const zoomFactor = wheelEvent.deltaY > 0 ? 0.9 : 1.1;
-        const scale = Math.min(
-          Math.max(MIN_SCALE, current.scale * zoomFactor),
-          MAX_SCALE,
-        );
+        const scale = nextZoomScale(current.scale, wheelEvent.deltaY <= 0);
         const scaleFactor = scale / current.scale;
 
         next = {
+          manualSize: current.manualSize,
           scale,
           offsetX:
             current.offsetX + (1 - scaleFactor) * (cursorX - current.offsetX),
@@ -458,11 +446,6 @@ export function useInteractionHandlers(
         x: pointerDownEvent.clientX,
         y: pointerDownEvent.clientY,
       };
-      dragViewportSizeRef.current = {
-        width: viewer.clientWidth || 1,
-        height: viewer.clientHeight || 1,
-      };
-
       try {
         viewer.setPointerCapture?.(pointerDownEvent.pointerId);
       } catch (error) {
@@ -488,9 +471,8 @@ export function useInteractionHandlers(
       const viewer = viewportRef.current;
       const lastPointer = lastPointerRef.current;
       const pointerStart = pointerStartRef.current;
-      const viewportSize = dragViewportSizeRef.current;
 
-      if (!viewer || !lastPointer || !pointerStart || !viewportSize) return;
+      if (!viewer || !lastPointer || !pointerStart) return;
 
       pointerMoveEvent.preventDefault();
 
@@ -521,8 +503,10 @@ export function useInteractionHandlers(
 
       applyLiveTransform({
         ...current,
-        offsetX: current.offsetX + (deltaX * PAN_SPEED) / viewportSize.width,
-        offsetY: current.offsetY - (deltaY * PAN_SPEED) / viewportSize.height,
+        offsetX:
+          current.offsetX + (deltaX * PAN_SPEED) / (viewer.clientWidth || 1),
+        offsetY:
+          current.offsetY - (deltaY * PAN_SPEED) / (viewer.clientHeight || 1),
       });
     },
     [applyLiveTransform, getTransform, setTransformMode, viewportRef],

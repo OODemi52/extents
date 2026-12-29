@@ -11,14 +11,15 @@ export function useImageTransform(active = true) {
   const offsetY = useImageTransformStore((state) =>
     active ? state.offsetY : FIT_IMAGE_TRANSFORM.offsetY,
   );
+  const manualSize = useImageTransformStore((state) =>
+    active ? state.manualSize : undefined,
+  );
   const mode = useImageTransformStore((state) => (active ? state.mode : "fit"));
   const setMode = useImageTransformStore((state) => state.setMode);
   const setTransform = useImageTransformStore((state) => state.setTransform);
 
   return {
-    scale,
-    offsetX,
-    offsetY,
+    transform: { scale, offsetX, offsetY, manualSize },
     mode,
     setMode,
     setTransform,

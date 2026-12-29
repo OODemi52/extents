@@ -19,6 +19,8 @@ type TransformUpdate = {
 
 interface TransformState extends ImageTransform {
   mode: ImageTransformMode;
+  /** Current framing for snapshots. The stored gesture can extend past a temporarily visible edge. */
+  readVisible?: () => ImageTransform;
   setMode: (mode: ImageTransformMode) => void;
   setTransform: (transform: ImageTransform, mode?: ImageTransformMode) => void;
   resetTransform: (override?: TransformUpdate) => void;
@@ -36,12 +38,14 @@ export const useImageTransformStore = create<TransformState>((set) => ({
         state.mode === mode &&
         state.scale === transform.scale &&
         state.offsetX === transform.offsetX &&
-        state.offsetY === transform.offsetY
+        state.offsetY === transform.offsetY &&
+        state.manualSize?.[0] === transform.manualSize?.[0] &&
+        state.manualSize?.[1] === transform.manualSize?.[1]
       ) {
         return state;
       }
 
-      return { ...transform, mode };
+      return { ...transform, manualSize: transform.manualSize, mode };
     }),
 
   resetTransform: (override) =>
@@ -52,6 +56,7 @@ export const useImageTransformStore = create<TransformState>((set) => ({
 
       if (
         state.mode === "fit" &&
+        !state.manualSize &&
         state.scale === nextScale &&
         state.offsetX === nextOffsetX &&
         state.offsetY === nextOffsetY
@@ -62,6 +67,7 @@ export const useImageTransformStore = create<TransformState>((set) => ({
       return {
         ...state,
         mode: "fit",
+        manualSize: undefined,
         scale: nextScale,
         offsetX: nextOffsetX,
         offsetY: nextOffsetY,

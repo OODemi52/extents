@@ -1,3 +1,5 @@
+import type { ViewportSize } from "./image-transform";
+
 import { FileAnnotation, FlagEntry, RatingEntry } from "./file-annotations";
 import { ImageExifEntry } from "./exif";
 import { HistogramData } from "./histogram";
@@ -65,7 +67,7 @@ export interface CommandArgs {
     scale: number;
     offsetX: number;
     offsetY: number;
-    manual: boolean;
+    manualSize: ViewportSize | null;
   };
   render_frame: null;
   should_render_frame: null;
@@ -96,7 +98,7 @@ export interface CommandArgs {
     path: string;
     requestId: number;
     frame: PresentationFrame;
-    manual: boolean;
+    manualSize: ViewportSize | null;
     x: number;
     y: number;
     width: number;
@@ -134,8 +136,11 @@ export interface CommandReturn {
   init_renderer: void;
   resize_surface: void;
   load_image: number;
-  start_full_image_load: { profileFallback: boolean };
-  swap_requested_texture: void;
+  start_full_image_load: {
+    profileFallback: boolean;
+    dimensions: [width: number, height: number];
+  };
+  swap_requested_texture: [width: number, height: number];
   update_viewport: void;
   update_transform: void;
   render_frame: void;

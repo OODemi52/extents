@@ -73,7 +73,7 @@ pub async fn swap_requested_texture(
     path: String,
     request_id: u64,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<[u32; 2], String> {
     info!(
         "[CMD] swap_requested_texture request {} path {}",
         request_id, path
@@ -100,11 +100,11 @@ pub fn update_transform(
     scale: f32,
     offset_x: f32,
     offset_y: f32,
-    manual: bool,
+    manual_size: Option<[u32; 2]>,
     state: State<AppState>,
 ) {
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.update_transform(scale, offset_x, offset_y, manual),
+        Ok(mut manager) => manager.update_transform(scale, offset_x, offset_y, manual_size),
         Err(error) => warn!("{error}"),
     }
 }
@@ -200,7 +200,7 @@ pub fn resume_renderer_presentation(
     path: String,
     request_id: u64,
     frame: PresentationFrame,
-    manual: bool,
+    manual_size: Option<[u32; 2]>,
     x: f32,
     y: f32,
     width: f32,
@@ -216,7 +216,17 @@ pub fn resume_renderer_presentation(
         return Ok(false);
     };
     if manager.resume_renderer_presentation(
-        &path, request_id, frame, manual, x, y, width, height, scale, offset_x, offset_y,
+        &path,
+        request_id,
+        frame,
+        manual_size,
+        x,
+        y,
+        width,
+        height,
+        scale,
+        offset_x,
+        offset_y,
     ) {
         // Metal can block for a shader compile even with the manager unlocked.
         // Send no captured frame or photo to the worker. A resize, suspension,

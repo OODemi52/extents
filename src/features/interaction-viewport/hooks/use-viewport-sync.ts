@@ -2,10 +2,11 @@ import type {
   ImageTransform,
   ImageTransformMode,
 } from "@/store/transform-store";
-import type { PresentationFrame } from "@/types/commands";
+import type { CommandArgs, PresentationFrame } from "@/types/commands";
 
 import { useEffect, useRef, useCallback, useState } from "react";
 
+import { viewportSize, visibleTransform } from "../manual-transform";
 import {
   developSource,
   selectRendererSource,
@@ -14,11 +15,11 @@ import {
 } from "../store/renderer-source";
 
 import { api, type PreviewInfo } from "@/services/api";
+import { useImageTransformStore } from "@/store/transform-store";
 import { FIT_IMAGE_TRANSFORM } from "@/types/image-transform";
 
 const FULL_DECODE_DEBOUNCE_MS = 150;
 const MIN_VIEWPORT_CSS_SIZE = 32;
-const VIEWPORT_TRANSFORM_COMMIT_DELAY_MS = 120;
 
 type RendererViewport = {
   x: number;
@@ -41,56 +42,16 @@ function presentationTarget(path: string | null) {
   return { path, requestId: source.requestId };
 }
 
-function transformsMatch(left: ImageTransform, right: ImageTransform) {
+type RendererTransform = CommandArgs["update_transform"];
+
+function transformsMatch(left: RendererTransform, right: RendererTransform) {
   return (
     left.scale === right.scale &&
     left.offsetX === right.offsetX &&
-    left.offsetY === right.offsetY
+    left.offsetY === right.offsetY &&
+    left.manualSize?.[0] === right.manualSize?.[0] &&
+    left.manualSize?.[1] === right.manualSize?.[1]
   );
-}
-
-function preservePresentedTransform(
-  transform: ImageTransform,
-  previousViewport: RendererViewport,
-  nextViewport: RendererViewport,
-  imageDimensions: { width: number; height: number },
-): ImageTransform {
-  const previousFitScale = Math.min(
-    previousViewport.width / imageDimensions.width,
-    previousViewport.height / imageDimensions.height,
-  );
-  const nextFitScale = Math.min(
-    nextViewport.width / imageDimensions.width,
-    nextViewport.height / imageDimensions.height,
-  );
-
-  if (
-    !Number.isFinite(previousFitScale) ||
-    !Number.isFinite(nextFitScale) ||
-    previousFitScale <= 0 ||
-    nextFitScale <= 0
-  ) {
-    return transform;
-  }
-
-  return {
-    scale: transform.scale * (previousFitScale / nextFitScale),
-    offsetX:
-      ((previousViewport.x +
-        previousViewport.width / 2 +
-        (transform.offsetX * previousViewport.width) / 2 -
-        (nextViewport.x + nextViewport.width / 2)) *
-        2) /
-      nextViewport.width,
-    offsetY:
-      ((nextViewport.y +
-        nextViewport.height / 2 -
-        (previousViewport.y +
-          previousViewport.height / 2 -
-          (transform.offsetY * previousViewport.height) / 2)) *
-        2) /
-      nextViewport.height,
-  };
 }
 
 function framesMatch(a: PresentationFrame, b: PresentationFrame) {
@@ -164,9 +125,7 @@ export function useViewportSync(
   imagePath: string | null,
   isScrubbing: boolean,
   isActive: boolean,
-  scale: number,
-  offsetX: number,
-  offsetY: number,
+  { scale, offsetX, offsetY, manualSize }: ImageTransform,
   mode: ImageTransformMode,
   commitTransform: (
     transform: ImageTransform,
@@ -192,36 +151,24 @@ export function useViewportSync(
   );
   const lastMeasuredViewportRef = useRef<RendererViewport | null>(null);
   const lastEmptyFrameRef = useRef<PresentationFrame | null>(null);
-  const viewportTransformCommitTimerRef = useRef<number | null>(null);
-  const pendingViewportTransformModeRef = useRef<ImageTransformMode | null>(
-    null,
-  );
   const transformFrameRef = useRef<number | null>(null);
-  const pendingTransformRef = useRef<ImageTransform | null>(null);
-  const lastTransformRef = useRef<
-    (ImageTransform & { manual: boolean }) | null
-  >(null);
+  const lastTransformRef = useRef<RendererTransform | null>(null);
   const currentTransformRef = useRef<ImageTransform>({
     scale,
     offsetX,
     offsetY,
+    manualSize,
   });
   const isActiveRef = useRef(isActive);
-  const modeRef = useRef(mode);
-  const commitTransformRef = useRef(commitTransform);
-  const previewDimensionsRef = useRef<{
-    width: number;
-    height: number;
-  } | null>(preview ? { width: preview.width, height: preview.height } : null);
+  const image = source?.dimensions
+    ? { width: source.dimensions[0], height: source.dimensions[1] }
+    : (preview ?? null);
+  const dimensionsRef = useRef(image);
   const showingImageRef = useRef(showingImage);
   const [isViewportReady, setIsViewportReady] = useState(false);
 
   isActiveRef.current = isActive;
-  modeRef.current = mode;
-  commitTransformRef.current = commitTransform;
-  previewDimensionsRef.current = preview
-    ? { width: preview.width, height: preview.height }
-    : null;
+  dimensionsRef.current = image;
   imagePathRef.current = imagePath;
   showingImageRef.current = showingImage;
 
@@ -230,36 +177,33 @@ export function useViewportSync(
     [frostFrame, viewportRef],
   );
 
-  const flushRendererTransform = useCallback(() => {
-    transformFrameRef.current = null;
+  const rendererTransform = useCallback((): RendererTransform => {
+    const transform = currentTransformRef.current;
 
-    const transform = pendingTransformRef.current;
-
-    pendingTransformRef.current = null;
-
-    if (!transform || !isActiveRef.current || !showingImageRef.current) return;
-    // The queued viewport sends the latest transform with its own rectangle.
-    if (pendingViewportRequestRef.current) return;
-    const manual = modeRef.current === "manual";
-    const last = lastTransformRef.current;
-
-    if (last?.manual === manual && transformsMatch(last, transform)) return;
-
-    lastTransformRef.current = { ...transform, manual };
-
-    api.renderer
-      .updateTransform(lastTransformRef.current)
-      .catch((error) => window.reportError(error));
+    return { ...transform, manualSize: transform.manualSize ?? null };
   }, []);
 
-  const updateRendererTransform = useCallback(
+  const flushRendererTransform = useCallback(() => {
+    transformFrameRef.current = null;
+    if (!isActiveRef.current || !showingImageRef.current) return;
+    // The queued viewport sends the latest transform with its own rectangle.
+    if (pendingViewportRequestRef.current) return;
+    const transform = rendererTransform();
+    const last = lastTransformRef.current;
+
+    if (last && transformsMatch(last, transform)) return;
+
+    lastTransformRef.current = transform;
+    api.renderer
+      .updateTransform(transform)
+      .catch((error) => window.reportError(error));
+  }, [rendererTransform]);
+
+  const stageTransform = useCallback(
     (transform: ImageTransform) => {
       currentTransformRef.current = transform;
-      pendingTransformRef.current = transform;
-
       if (!isActiveRef.current || !showingImageRef.current) return;
       if (transformFrameRef.current !== null) return;
-
       transformFrameRef.current = window.requestAnimationFrame(
         flushRendererTransform,
       );
@@ -267,9 +211,64 @@ export function useViewportSync(
     [flushRendererTransform],
   );
 
-  const getRendererTransform = useCallback(
-    () => currentTransformRef.current,
-    [],
+  const getRendererTransform = useCallback(() => {
+    const current = currentTransformRef.current;
+    // Input can precede the next ResizeObserver presentation. Use the same
+    // live rectangle as the pointer, without advancing the presentation queue.
+    const rect = viewportRef.current?.getBoundingClientRect();
+
+    if (
+      !rect ||
+      rect.width < MIN_VIEWPORT_CSS_SIZE ||
+      rect.height < MIN_VIEWPORT_CSS_SIZE
+    )
+      return current;
+
+    const size = viewportSize(rect, window.devicePixelRatio || 1);
+
+    return current.manualSize
+      ? visibleTransform(current, size, dimensionsRef.current)
+      : { ...current, manualSize: size };
+  }, [viewportRef]);
+
+  // Checkpoints need the same projected scale and pan as input. Read them
+  // on demand instead of publishing a store change per frame of a resize.
+  useEffect(() => {
+    if (!isActive) return;
+    useImageTransformStore.setState({ readVisible: getRendererTransform });
+
+    return () => {
+      if (
+        useImageTransformStore.getState().readVisible === getRendererTransform
+      )
+        useImageTransformStore.setState({ readVisible: undefined });
+    };
+  }, [getRendererTransform, isActive]);
+
+  const updateRendererTransform = useCallback(
+    (transform: ImageTransform, transformMode: ImageTransformMode) => {
+      const viewport = lastMeasuredViewportRef.current;
+
+      if (transformMode === "manual" && viewport) {
+        // Only user input replaces the reference size. Layout and texture
+        // changes always present the original gesture, including pending loads.
+        const size = transform.manualSize ?? viewportSize(viewport);
+
+        stageTransform(
+          visibleTransform(transform, size, dimensionsRef.current),
+        );
+      } else {
+        stageTransform({ ...transform, manualSize: undefined });
+      }
+    },
+    [stageTransform],
+  );
+
+  const commitRendererTransform = useCallback(
+    (transformMode: ImageTransformMode) => {
+      commitTransform(currentTransformRef.current, transformMode);
+    },
+    [commitTransform],
   );
 
   const flushRendererViewport = useCallback(
@@ -303,10 +302,7 @@ export function useViewportSync(
 
       // A resize can wait behind a previous receipt while the user zooms or
       // resets to Fit. Read the transform at dispatch, never at enqueue time.
-      const transform = {
-        ...currentTransformRef.current,
-        manual: modeRef.current === "manual",
-      };
+      const transform = rendererTransform();
 
       viewportSyncInFlightRef.current = request;
       lastEmptyFrameRef.current = null;
@@ -337,7 +333,7 @@ export function useViewportSync(
           flushRendererViewportRequest();
         });
     },
-    [],
+    [rendererTransform],
   );
 
   const queueRendererViewport = useCallback(
@@ -351,46 +347,6 @@ export function useViewportSync(
     },
     [flushRendererViewport],
   );
-
-  const commitPendingViewportTransform = useCallback(() => {
-    if (viewportTransformCommitTimerRef.current !== null) {
-      window.clearTimeout(viewportTransformCommitTimerRef.current);
-      viewportTransformCommitTimerRef.current = null;
-    }
-
-    const pendingMode = pendingViewportTransformModeRef.current;
-
-    pendingViewportTransformModeRef.current = null;
-
-    if (!pendingMode || modeRef.current !== pendingMode) return;
-
-    commitTransformRef.current(currentTransformRef.current, pendingMode);
-  }, []);
-
-  const scheduleViewportTransformCommit = useCallback(
-    (transformMode: ImageTransformMode) => {
-      pendingViewportTransformModeRef.current = transformMode;
-
-      if (viewportTransformCommitTimerRef.current !== null) {
-        window.clearTimeout(viewportTransformCommitTimerRef.current);
-      }
-
-      viewportTransformCommitTimerRef.current = window.setTimeout(() => {
-        commitPendingViewportTransform();
-      }, VIEWPORT_TRANSFORM_COMMIT_DELAY_MS);
-    },
-    [commitPendingViewportTransform],
-  );
-
-  const applyViewportTransform = useCallback((transform: ImageTransform) => {
-    currentTransformRef.current = transform;
-    pendingTransformRef.current = null;
-
-    if (transformFrameRef.current !== null) {
-      window.cancelAnimationFrame(transformFrameRef.current);
-      transformFrameRef.current = null;
-    }
-  }, []);
 
   const syncRendererViewport = useCallback(() => {
     if (!isActiveRef.current) return;
@@ -414,53 +370,13 @@ export function useViewportSync(
     }
     lastMeasuredViewportRef.current = viewport;
 
-    if (presentationTarget(imagePathRef.current)?.path === null) {
+    if (
+      previousViewport ||
+      presentationTarget(imagePathRef.current)?.path === null
+    ) {
       queueRendererViewport(viewport);
-
-      return;
     }
-    if (!previousViewport) return;
-
-    const widthChanged = previousViewport.width !== viewport.width;
-    const heightChanged = previousViewport.height !== viewport.height;
-    const shouldPreservePresentation = modeRef.current === "manual";
-
-    if (!shouldPreservePresentation) {
-      if (
-        modeRef.current === "fit" &&
-        !transformsMatch(currentTransformRef.current, FIT_IMAGE_TRANSFORM)
-      ) {
-        applyViewportTransform(FIT_IMAGE_TRANSFORM);
-        commitTransformRef.current(FIT_IMAGE_TRANSFORM, "fit");
-      }
-
-      queueRendererViewport(viewport);
-
-      return;
-    }
-
-    const imageDimensions = previewDimensionsRef.current;
-    const transform = imageDimensions
-      ? preservePresentedTransform(
-          currentTransformRef.current,
-          previousViewport,
-          viewport,
-          imageDimensions,
-        )
-      : currentTransformRef.current;
-
-    applyViewportTransform(transform);
-    queueRendererViewport(viewport);
-
-    if (widthChanged || heightChanged) {
-      scheduleViewportTransformCommit(modeRef.current);
-    }
-  }, [
-    applyViewportTransform,
-    measure,
-    queueRendererViewport,
-    scheduleViewportTransformCommit,
-  ]);
+  }, [measure, queueRendererViewport]);
 
   useEffect(() => {
     if (isActive) return;
@@ -472,16 +388,11 @@ export function useViewportSync(
     viewportSyncInFlightRef.current = null;
     pendingViewportRequestRef.current = null;
 
-    if (viewportTransformCommitTimerRef.current !== null) {
-      commitPendingViewportTransform();
-    }
-
     if (transformFrameRef.current !== null) {
       cancelAnimationFrame(transformFrameRef.current);
       transformFrameRef.current = null;
     }
-    pendingTransformRef.current = null;
-  }, [commitPendingViewportTransform, isActive]);
+  }, [isActive]);
 
   useEffect(() => {
     if (!isActive || !isViewportReady) return;
@@ -491,6 +402,9 @@ export function useViewportSync(
       // A cached selection can resolve between the panel's ResizeObserver
       // delivery and its next frame. Resume from the new owner's measurement.
       lastMeasuredViewportRef.current = viewport;
+      // Uncommitted wheel or animation steps belong to the previous photo.
+      // The store may already be at Fit and never trigger another reset.
+      currentTransformRef.current = FIT_IMAGE_TRANSFORM;
       selectRendererSource(imagePath, viewport, isScrubbing);
     }
   }, [isActive, isViewportReady, measure, imagePath, sourcePath, isScrubbing]);
@@ -558,28 +472,26 @@ export function useViewportSync(
       resizeObserver.disconnect();
       if (panelFrame !== null) cancelAnimationFrame(panelFrame);
       window.removeEventListener("resize", syncRendererViewport);
-      if (viewportTransformCommitTimerRef.current !== null) {
-        commitPendingViewportTransform();
-      }
     };
-  }, [
-    commitPendingViewportTransform,
-    frostFrame,
-    syncRendererViewport,
-    viewportRef,
-    isActive,
-  ]);
+  }, [frostFrame, syncRendererViewport, viewportRef, isActive]);
 
-  // Keep durable transform changes and direct manipulation on the same pipeline.
+  // Durable changes include resets and returning from Grid. Don't rebase a
+  // stored gesture just because its viewport is now a different size.
   useEffect(() => {
-    updateRendererTransform({ scale, offsetX, offsetY });
-  }, [offsetX, offsetY, scale, updateRendererTransform]);
+    stageTransform({ scale, offsetX, offsetY, manualSize });
+  }, [offsetX, offsetY, scale, manualSize, stageTransform]);
 
   useEffect(() => {
     if (!isActive || !showingImage) return;
+    const transform = currentTransformRef.current;
+    const viewport = lastMeasuredViewportRef.current;
 
-    updateRendererTransform(currentTransformRef.current);
-  }, [isActive, mode, showingImage, updateRendererTransform]);
+    if (mode === "manual" && !transform.manualSize && viewport) {
+      stageTransform({ ...transform, manualSize: viewportSize(viewport) });
+    } else {
+      stageTransform(transform);
+    }
+  }, [isActive, mode, showingImage, stageTransform]);
 
   useEffect(
     () => () => {
@@ -596,5 +508,6 @@ export function useViewportSync(
     source,
     getTransform: getRendererTransform,
     updateTransform: updateRendererTransform,
+    commitTransform: commitRendererTransform,
   };
 }

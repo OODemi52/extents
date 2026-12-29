@@ -34,7 +34,6 @@ pub struct Renderer {
     presentation_suspended: bool,
     frame: Option<PresentationFrame>,
     measured_viewport: Viewport,
-    manual: bool,
     opening: Option<FrameOpening>,
     presentation_pending: bool,
 }
@@ -82,7 +81,6 @@ impl Renderer {
             presentation_suspended: false,
             frame: None,
             measured_viewport: Viewport::default(),
-            manual: false,
             opening: None,
             presentation_pending: false,
         };
@@ -105,8 +103,7 @@ impl Renderer {
         // receipt. Give the new generation its own Fit before accepting pixels.
         self.frame = Some(frame);
         self.measured_viewport = viewport;
-        self.manual = false;
-        self.viewer.update_user_transform(fit_scale, 0.0, 0.0);
+        self.viewer.update_user_transform(fit_scale, 0.0, 0.0, None);
         self.apply_layout();
         // Keep reusable allocations, but never present the previous photo while
         // the newly selected source is waiting for its first pixels.
@@ -151,8 +148,6 @@ impl Renderer {
 
         self.viewer.update_image_quad_scale(scale_x, scale_y);
 
-        self.viewer.update_fit_scale(window_width, window_height);
-
         self.apply_transform();
     }
 
@@ -183,7 +178,7 @@ impl Renderer {
         &mut self,
         decoded: DecodedInput,
         full_path: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<[u32; 2], String> {
         let DecodedInput {
             input,
             build_ms,
@@ -191,6 +186,8 @@ impl Renderer {
         } = decoded;
         let image = input.image();
         let dimensions = image.dimensions();
+        let displayed_size =
+            |graph: &ImageProcessingGraph| [graph.output_width(), graph.output_height()];
         // A delayed thumbnail cannot replace an already visible larger preview.
         if full_path.is_none()
             && self.has_image
@@ -200,7 +197,7 @@ impl Renderer {
                     .output_width()
                     .max(self.processing_graph.output_height())
         {
-            return Ok(());
+            return Ok(displayed_size(&self.processing_graph));
         }
         let development_source = input.development_source();
         let output_transform = input.output_transform();
@@ -223,7 +220,7 @@ impl Renderer {
         if full_path.is_some() {
             self.image_request.clear();
         }
-        Ok(())
+        Ok(displayed_size(&self.processing_graph))
     }
 
     pub(super) fn full_source_path(&self) -> Option<&str> {
@@ -361,9 +358,15 @@ impl Renderer {
         self.render();
     }
 
-    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32, manual: bool) {
-        self.manual = manual;
-        self.viewer.update_user_transform(scale, offset_x, offset_y);
+    pub fn update_transform(
+        &mut self,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+        manual_size: Option<[u32; 2]>,
+    ) {
+        self.viewer
+            .update_user_transform(scale, offset_x, offset_y, manual_size);
         if self.apply_layout() {
             self.update_vertices();
         } else {
@@ -395,7 +398,7 @@ impl Renderer {
             return false;
         };
         let surface = [self.surface.width(), self.surface.height()];
-        let viewport = frame.viewport_for(self.measured_viewport, surface, self.manual);
+        let viewport = frame.viewport_for(self.measured_viewport, surface);
         let moved = self.viewer.update_viewport(viewport);
         moved || self.opening != frame.opening_for(surface)
     }
@@ -411,16 +414,17 @@ impl Renderer {
         &mut self,
         frame: PresentationFrame,
         viewport: Viewport,
-        manual: bool,
+        manual_size: Option<[u32; 2]>,
         scale: f32,
         offset_x: f32,
         offset_y: f32,
     ) -> bool {
         self.frame = Some(frame);
         self.measured_viewport = viewport;
-        self.manual = manual;
         let moved = self.apply_layout();
-        let transformed = self.viewer.update_user_transform(scale, offset_x, offset_y);
+        let transformed = self
+            .viewer
+            .update_user_transform(scale, offset_x, offset_y, manual_size);
         let resumed = self.set_presentation_suspended(false);
         if self.presentation_pending || !(moved || transformed || resumed) {
             return false;

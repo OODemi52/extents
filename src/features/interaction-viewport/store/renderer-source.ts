@@ -15,6 +15,7 @@ type Source = {
   proxyPath: string | null;
   showingProxy: boolean;
   profileFallback?: boolean;
+  dimensions?: [width: number, height: number];
   error?: string;
 };
 
@@ -114,14 +115,24 @@ export function showProxy(requestId: number, path: string) {
   useRendererSource.setState({ ...source, proxyPath: path }, true);
   void api.renderer
     .swapRequestedTexture({ sourcePath: source.path, path, requestId })
-    .then(() => {
+    .then((dimensions) => {
       const current = useRendererSource.getState();
 
       if (
         current?.requestId === requestId &&
         (current.phase === "pending" || current.phase === "developing")
-      )
-        useRendererSource.setState({ ...current, showingProxy: true }, true);
+      ) {
+        // The thumbnail receipt may trail a larger preview of the same photo.
+        if (
+          current.dimensions &&
+          Math.max(...current.dimensions) >= Math.max(...dimensions)
+        )
+          return;
+        useRendererSource.setState(
+          { ...current, showingProxy: true, dimensions },
+          true,
+        );
+      }
     })
     // A missing cache entry or a completed full render needs no fallback here.
     .catch(() => {});
@@ -142,6 +153,7 @@ export function developSource(requestId: number) {
             phase: "ready",
             showingProxy: false,
             profileFallback: info?.profileFallback,
+            dimensions: info?.dimensions,
           },
           true,
         );

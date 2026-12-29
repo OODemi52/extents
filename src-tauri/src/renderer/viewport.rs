@@ -26,12 +26,7 @@ impl PresentationFrame {
         (left < right && top < bottom).then_some(opening)
     }
 
-    pub(super) fn viewport_for(&self, view: Viewport, surface: [u32; 2], manual: bool) -> Viewport {
-        // Manual zoom and offsets are expressed relative to the measured
-        // viewport. Keep that basis until its replacement transform arrives.
-        if manual {
-            return view;
-        }
+    pub(super) fn viewport_for(&self, view: Viewport, surface: [u32; 2]) -> Viewport {
         Viewport {
             width: self.extent(view.width, 0, surface),
             height: self.extent(view.height, 1, surface),
@@ -107,7 +102,7 @@ mod tests {
             let frame = DETAIL.opening_for(surface).unwrap();
             assert_eq!(frame.rect, [560, 112, w - 600, h - 88]);
             assert_eq!(frame.radius, 32);
-            let fit = DETAIL.viewport_for(view, surface, false);
+            let fit = DETAIL.viewport_for(view, surface);
             assert_eq!(fit, Viewport::new(560, 112, w - 1160, h - 424));
             assert_eq!(frame.rect[3] - (fit.y + fit.height), 224);
             // A late WebKit measurement must converge to the same geometry.
@@ -115,7 +110,7 @@ mod tests {
                 surface,
                 opening: Some(frame),
             };
-            assert_eq!(measured.viewport_for(fit, DETAIL.surface, false), view);
+            assert_eq!(measured.viewport_for(fit, DETAIL.surface), view);
             assert_eq!(
                 measured.opening_for(DETAIL.surface).unwrap().rect,
                 DETAIL.opening.unwrap().rect
@@ -124,17 +119,20 @@ mod tests {
     }
 
     #[test]
-    fn manual_offsets_keep_their_basis_and_solid_has_no_opening() {
+    fn solid_and_frost_share_the_same_visible_viewport() {
         let view = Viewport::new(560, 112, 1400, 1176);
         let solid = PresentationFrame {
             opening: None,
             ..DETAIL
         };
         for frame in [DETAIL, solid] {
-            assert_eq!(frame.viewport_for(view, [1800, 1200], true), view);
+            assert_eq!(
+                frame.viewport_for(view, [1800, 1200]),
+                Viewport::new(560, 112, 640, 776)
+            );
         }
         assert!(solid.opening_for([1800, 1200]).is_none());
         assert!(DETAIL.opening_for([500, 200]).is_none());
-        assert!(!DETAIL.viewport_for(view, [500, 200], false).is_valid());
+        assert!(!DETAIL.viewport_for(view, [500, 200]).is_valid());
     }
 }

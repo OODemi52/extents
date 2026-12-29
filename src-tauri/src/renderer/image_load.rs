@@ -10,6 +10,7 @@ use crate::core::sidecar::{load_sidecar, Sidecar};
 #[serde(rename_all = "camelCase")]
 pub struct FullImageInfo {
     pub profile_fallback: bool,
+    pub dimensions: [u32; 2],
 }
 
 pub(super) struct DecodedInput {

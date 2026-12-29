@@ -180,8 +180,11 @@ impl RendererManager {
         let renderer = manager.pending_renderer(&path, request_id)?;
         let result = decoded.and_then(|decoded| {
             let profile_fallback = decoded.input.development_source().profile_fallback();
-            renderer.set_input(decoded, Some(&path))?;
-            Ok(FullImageInfo { profile_fallback })
+            let dimensions = renderer.set_input(decoded, Some(&path))?;
+            Ok(FullImageInfo {
+                profile_fallback,
+                dimensions,
+            })
         });
         if result.is_err() {
             renderer.clear();
@@ -194,7 +197,7 @@ impl RendererManager {
         source_path: String,
         path: String,
         request_id: u64,
-    ) -> Result<(), String> {
+    ) -> Result<[u32; 2], String> {
         let texture_limit = Self::lock(&handle)?
             .pending_renderer(&source_path, request_id)?
             .texture_limit();
@@ -215,9 +218,15 @@ impl RendererManager {
     }
 
     /// Updates the user transform and renders immediately.
-    pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32, manual: bool) {
+    pub fn update_transform(
+        &mut self,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+        manual_size: Option<[u32; 2]>,
+    ) {
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.update_transform(scale, offset_x, offset_y, manual);
+            renderer.update_transform(scale, offset_x, offset_y, manual_size);
             renderer.render();
         }
     }
@@ -281,7 +290,7 @@ impl RendererManager {
         path: &str,
         request_id: u64,
         frame: PresentationFrame,
-        manual: bool,
+        manual_size: Option<[u32; 2]>,
         x: f32,
         y: f32,
         width: f32,
@@ -295,7 +304,7 @@ impl RendererManager {
                 && renderer.stage_viewport(
                     frame,
                     Viewport::measured(x, y, width, height),
-                    manual,
+                    manual_size,
                     scale,
                     offset_x,
                     offset_y,

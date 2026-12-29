@@ -73,10 +73,9 @@ fn zoom_reveals_photo_beneath_the_filmstrip_while_picking_stays_in_the_editor() 
     let mut viewer = Viewer::new(12, 10);
     viewer.update_viewport(crate::renderer::Viewport::new(4, 2, 4, 4));
     viewer.update_image_quad_scale(sx, sy);
-    viewer.update_fit_scale(12, 10);
 
     for (zoom, red_under_filmstrip) in [(1.0, 0), (4.0, 255)] {
-        viewer.update_user_transform(zoom, 0.0, 0.0);
+        viewer.update_user_transform(zoom, 0.0, 0.0, (zoom > 1.0).then_some([4, 4]));
         let t = viewer.transform_for_surface(12, 10).unwrap();
         display.update_transform(
             &gpu.queue,
@@ -98,6 +97,58 @@ fn zoom_reveals_photo_beneath_the_filmstrip_while_picking_stays_in_the_editor() 
         assert_eq!(image.get_pixel(6, 4).0, [255, 0, 0, 255]);
         assert_eq!(image.get_pixel(6, 8).0, [red_under_filmstrip, 0, 0, 255]);
         assert!(viewer.source_pixel_at(6.0, 8.0, [12, 10], [1, 1]).is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn manual_pick_matches_displayed_pixels_through_clamp_center_and_return() {
+    let gpu = GpuContext::new().unwrap();
+    let mut input = ImageTexture::new_display_output(&gpu.device, &gpu.queue);
+    let pixels = (0..32)
+        .flat_map(|i| [(i % 8) as f32 / 8.0, (i / 8) as f32 / 4.0, 0.25, 1.0])
+        .collect::<Vec<_>>();
+    input.update(&gpu.device, &gpu.queue, &pixels, 8, 4);
+    let mut display = DisplayResources::new(&gpu.device, DISPLAY_TEXTURE_FORMAT, input.view());
+    let (sx, sy) = display.update_vertices_for_surface(&gpu.queue, 16, 8, 8, 4);
+    let target = window_texture(&gpu, 16, 8);
+    let read = |tex, w, h| {
+        read_output_image(
+            &gpu.device,
+            &gpu.queue,
+            tex,
+            w,
+            h,
+            &RenderSettings::default(),
+        )
+        .unwrap()
+    };
+    let source = read(input.texture(), 8, 4);
+    let mut viewer = Viewer::new(16, 8);
+    viewer.update_image_quad_scale(sx, sy);
+    // One physical pixel per texel. Keep the left edge while the view is
+    // narrow, then center the whole photo when both axes have spare room.
+    viewer.update_user_transform(2.0, 1.0, 0.0, Some([4, 4]));
+    for (width, left) in [(4, 2), (6, 2), (10, 3), (4, 2)] {
+        viewer.update_viewport(crate::renderer::Viewport::new(2, 1, width, 6));
+        let t = viewer.transform_for_surface(16, 8).unwrap();
+        display.update_transform(&gpu.queue, t.scale, t.offset_x, t.offset_y, 0.0);
+        present(&gpu, &display, &target);
+        let frame = read(&target, 16, 8);
+        for y in 1..7 {
+            for x in 2..2 + width {
+                let pick =
+                    viewer.pick_pixel(x as f32 + 0.5, y as f32 + 0.5, [16, 8], [8, 4], false);
+                if (2..6).contains(&y) && (left..left + 8).contains(&x) {
+                    let [u, v] = pick.unwrap();
+                    assert_eq!([u, v], [x - left, y - 2]);
+                    assert_eq!(frame.get_pixel(x, y), source.get_pixel(u, v));
+                } else {
+                    assert!(pick.is_err());
+                    assert_eq!(frame.get_pixel(x, y).0, [0, 0, 0, 255]);
+                }
+            }
+        }
     }
 }
 

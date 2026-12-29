@@ -1,8 +1,3 @@
-import type {
-  ImageTransform,
-  ImageTransformMode,
-} from "@/store/transform-store";
-
 import { memo, useCallback, useEffect, useRef } from "react";
 import {
   FolderOpenIcon,
@@ -17,12 +12,8 @@ import { useImageTransform } from "../hooks/use-image-transform";
 import { useViewportSync } from "../hooks/use-viewport-sync";
 import { useInteractionHandlers } from "../hooks/use-interaction-handlers";
 import { useWhiteBalancePicker } from "../hooks/use-white-balance-picker";
-import {
-  CLICK_ZOOM_SCALE,
-  FIT_SCALE,
-  MAX_SCALE,
-  MIN_SCALE,
-} from "../constants";
+import { CLICK_ZOOM_SCALE, FIT_SCALE } from "../constants";
+import { nextZoomScale } from "../manual-transform";
 
 import { EmptyState, PhotoWorkflowGraphic } from "@/components/ui/empty-state";
 import { useImageStore } from "@/store/image-store";
@@ -87,38 +78,21 @@ export const InteractionViewport = memo(function InteractionViewport({
   const { thumbnailPath } = useViewportThumbnail(
     rendererActive ? imagePath : null,
   );
-  const { scale, offsetX, offsetY, mode, setMode, setTransform } =
+  const { transform, mode, setMode, setTransform } =
     useImageTransform(rendererActive);
-
-  const commitStoredTransform = useCallback(
-    (transform: ImageTransform, transformMode: ImageTransformMode) => {
-      setTransform(transform, transformMode);
-    },
-    [setTransform],
-  );
-
-  const { source, getTransform, updateTransform } = useViewportSync(
-    viewportRef,
-    frostFrame,
-    preview,
-    thumbnailPath,
-    imagePath,
-    isScrubbing,
-    rendererActive,
-    scale,
-    offsetX,
-    offsetY,
-    mode,
-    commitStoredTransform,
-  );
-
-  const commitViewportTransform = useCallback(
-    (transform: ImageTransform, transformMode: ImageTransformMode) => {
-      updateTransform(transform);
-      commitStoredTransform(transform, transformMode);
-    },
-    [commitStoredTransform, updateTransform],
-  );
+  const { source, getTransform, updateTransform, commitTransform } =
+    useViewportSync(
+      viewportRef,
+      frostFrame,
+      preview,
+      thumbnailPath,
+      imagePath,
+      isScrubbing,
+      rendererActive,
+      transform,
+      mode,
+      setTransform,
+    );
 
   const pickingWhiteBalance = useWhiteBalancePicker(
     viewportRef,
@@ -126,7 +100,7 @@ export const InteractionViewport = memo(function InteractionViewport({
     rendererActive,
   );
   const { animateTransform } = useInteractionHandlers(viewportRef, {
-    commitTransform: commitViewportTransform,
+    commitTransform,
     enabled: rendererActive && Boolean(imagePath) && !pickingWhiteBalance,
     getTransform,
     imagePath,
@@ -166,7 +140,7 @@ export const InteractionViewport = memo(function InteractionViewport({
         animateTransform(
           {
             ...transform,
-            scale: Math.min(MAX_SCALE, transform.scale * 1.1),
+            scale: nextZoomScale(transform.scale, true),
           },
           "manual",
         );
@@ -177,7 +151,7 @@ export const InteractionViewport = memo(function InteractionViewport({
         animateTransform(
           {
             ...transform,
-            scale: Math.max(MIN_SCALE, transform.scale * 0.9),
+            scale: nextZoomScale(transform.scale, false),
           },
           "manual",
         );

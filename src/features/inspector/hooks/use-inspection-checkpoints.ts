@@ -28,9 +28,6 @@ export function useInspectionCheckpoints() {
   const files = useImageStore((state) => state.files);
   const selectedIndex = useImageStore((state) => state.selectedIndex);
   const activeLayout = useLayoutStore((state) => state.activeLayout);
-  const scale = useImageTransformStore((state) => state.scale);
-  const offsetX = useImageTransformStore((state) => state.offsetX);
-  const offsetY = useImageTransformStore((state) => state.offsetY);
   const owner = useActiveSidecarStore((state) => state.imagePath);
   const sidecar = useActiveSidecarStore((state) => state.sidecar);
   const clearCheckpoint = useInspectionWorkspaceStore(
@@ -90,6 +87,8 @@ export function useInspectionCheckpoints() {
         label: "Preparing",
       });
 
+      const view = useImageTransformStore.getState();
+      const { scale, offsetX, offsetY } = view.readVisible?.() ?? view;
       const checkpoint = await api.inspection.createCheckpointSet({
         sourcePath,
         activeLayout,
