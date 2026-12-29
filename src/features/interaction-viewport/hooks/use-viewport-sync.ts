@@ -530,7 +530,17 @@ export function useViewportSync(
 
     if (!viewportElement) return;
 
-    const resizeObserver = new ResizeObserver(syncRendererViewport);
+    // A ResizeObserver runs before WebKit submits the changed panel layout.
+    // Sample it at the next animation frame so Metal doesn't present that
+    // layout ahead of the panel. Window resizing has its own native clock.
+    let panelFrame: number | null = null;
+    const resizeObserver = new ResizeObserver(() => {
+      if (panelFrame !== null) return;
+      panelFrame = requestAnimationFrame(() => {
+        panelFrame = null;
+        syncRendererViewport();
+      });
+    });
 
     resizeObserver.observe(viewportElement);
     if (frostFrame?.current) resizeObserver.observe(frostFrame.current);
@@ -542,6 +552,7 @@ export function useViewportSync(
 
     return () => {
       resizeObserver.disconnect();
+      if (panelFrame !== null) cancelAnimationFrame(panelFrame);
       window.removeEventListener("resize", syncRendererViewport);
       if (viewportTransformCommitTimerRef.current !== null) {
         commitPendingViewportTransform();
