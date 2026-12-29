@@ -1,6 +1,7 @@
 use super::pipeline::RenderPipeline;
 use super::transform::TransformBuffer;
 use super::vertex::VertexBuffer;
+use super::FrameOpening;
 
 /// GPU resources used to draw the currently presented image.
 ///
@@ -87,6 +88,32 @@ impl DisplayResources {
     pub(super) fn set_clipping(&mut self, queue: &wgpu::Queue, shadows: bool, highlights: bool) {
         self.transform_buffer
             .set_clipping(queue, shadows, highlights);
+    }
+
+    pub(super) fn set_opening(&mut self, queue: &wgpu::Queue, bounds: Option<FrameOpening>) {
+        self.transform_buffer.set_opening(queue, bounds);
+    }
+
+    /// Only the frame is transparent. Fill the opening independently of photo
+    /// position, so panning or fitting never reveals the desktop in the canvas.
+    pub(super) fn draw_backdrop(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frame: FrameOpening,
+        width: u32,
+        height: u32,
+    ) {
+        let [left, top, right, bottom] = frame.rect;
+        let w = right.min(width).saturating_sub(left);
+        let h = bottom.min(height).saturating_sub(top);
+        if w == 0 || h == 0 {
+            return;
+        }
+        pass.set_scissor_rect(left, top, w, h);
+        pass.set_pipeline(&self.pipeline.backdrop);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        pass.set_scissor_rect(0, 0, width, height);
     }
 
     /// Draws the current image quad into the active render pass.

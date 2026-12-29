@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect } from "react";
 import { MotionConfig } from "framer-motion";
 
 import { SHELL_VARIANT } from "./experiment";
+import { useFrameOpening } from "./hooks/use-frame-opening";
 import { ShellTitleBar } from "./shell/title-bar";
 import { StatusBar } from "./shell/status-bar";
 import { ToolRail } from "./shell/tool-rail";
@@ -13,7 +14,10 @@ import { ApplicationEffects } from "@/components/application-effects";
 import { useFolderScanner } from "@/hooks/use-folder-scanner";
 import { useInspectionWorkspaceStore } from "@/features/inspector/store/inspection-workspace-store";
 import { useLayoutStore } from "@/store/layout-store";
-import { useSettingsStore } from "@/features/settings/stores/settings-store";
+import {
+  useFrameMaterial,
+  useSettingsStore,
+} from "@/features/settings/stores/settings-store";
 import { api } from "@/services/api";
 
 import "./styles/shell.css";
@@ -32,6 +36,9 @@ export default function NextApp() {
     Boolean(state.selectedCheckpoint),
   );
   const settingsOpen = useSettingsStore((state) => state.isSettingsModalOpen);
+  const { material } = useFrameMaterial();
+  const frame = layout === "detail" ? material : "solid";
+  const workspace = useFrameOpening(frame === "frost");
   const { openFolder } = useFolderScanner();
   const pickFolder = useCallback(() => {
     void openFolder(null, "picker");
@@ -54,19 +61,22 @@ export default function NextApp() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="next-app" data-shell={SHELL_VARIANT} data-view={layout}>
+      <div
+        className="next-app"
+        data-material={frame}
+        data-shell={SHELL_VARIANT}
+        data-view={layout}
+      >
         <ApplicationEffects />
         <ShellTitleBar onPickFolder={pickFolder} />
         <div className="next-shell-body">
           <LibraryPanel onPickFolder={pickFolder} />
-          <main aria-label="Photographic workspace" className="next-main">
+          <main
+            ref={workspace}
+            aria-label="Photographic workspace"
+            className="next-main"
+          >
             <PhotoWorkspace onPickFolder={pickFolder} />
-            <div aria-hidden="true" className="next-viewport-corners">
-              <span />
-              <span />
-              <span />
-              <span />
-            </div>
           </main>
           <ContextPanel />
           <ToolRail />

@@ -70,6 +70,9 @@ export const getSourceWhiteBalance = (
 export const pickWhiteBalance = (args: CommandArgs["pick_white_balance"]) =>
   invokeTauri("pick_white_balance", args);
 
+export const setFrameOpening = (args: CommandArgs["set_frame_opening"]) =>
+  invokeTauri("set_frame_opening", args);
+
 export const setClippingPreview = (args: CommandArgs["set_clipping_preview"]) =>
   invokeTauri("set_clipping_preview", args);
 

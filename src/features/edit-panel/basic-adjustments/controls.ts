@@ -18,6 +18,18 @@ export const TONAL_CONTROLS: AdjustmentControl[] = [
 ];
 
 export const COLOR_CONTROLS: AdjustmentControl[] = [
-  { field: "vibrance", label: "Vibrance", range: 100, step: 1 },
-  { field: "saturation", label: "Saturation", range: 100, step: 1 },
+  {
+    field: "vibrance",
+    label: "Vibrance",
+    range: 100,
+    step: 1,
+    trackColor: "vibrance",
+  },
+  {
+    field: "saturation",
+    label: "Saturation",
+    range: 100,
+    step: 1,
+    trackColor: "saturation",
+  },
 ];

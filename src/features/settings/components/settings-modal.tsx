@@ -55,7 +55,7 @@ export const SettingsModal = memo(function SettingsModal() {
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="text-sm font-medium">System</span>
                         <span className="text-xs font-normal leading-4 text-zinc-500">
-                          Storage and cache
+                          Appearance and cache
                         </span>
                       </div>
                     </Tabs.Tab>

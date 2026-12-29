@@ -2,6 +2,7 @@ use super::vertex::Vertex;
 
 pub struct RenderPipeline {
     pub pipeline: wgpu::RenderPipeline,
+    pub backdrop: wgpu::RenderPipeline,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
 }
@@ -50,10 +51,33 @@ impl RenderPipeline {
             cache: None,
         });
 
+        let backdrop = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Neutral Photo Background"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("backdrop_vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("backdrop_color"),
+                targets: &[Some(surface_format.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
 
         Self {
             pipeline,
+            backdrop,
             bind_group_layout,
             sampler,
         }

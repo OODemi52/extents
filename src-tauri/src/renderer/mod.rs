@@ -28,5 +28,6 @@ pub use inspection::{DisplayScope, DisplayScopeKind, GamutScope, InspectionSnaps
 pub use manager::{RendererManager, RendererManagerHandle};
 pub use renderer::Renderer;
 pub use schedule::RenderState;
+pub use transform::FrameOpening;
 pub use vertex::Vertex;
 pub use viewport::Viewport;

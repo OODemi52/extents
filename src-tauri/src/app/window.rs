@@ -48,6 +48,10 @@ pub(crate) fn show_main_window(window: &WebviewWindow<Wry>) -> tauri::Result<()>
         Err(error) => log::warn!("Failed to inspect persisted window state: {error}"),
     }
 
+    #[cfg(target_os = "macos")]
+    if let Err(error) = super::material::install(window) {
+        log::warn!("Unable to apply the window material: {error}");
+    }
     window.show()
 }
 

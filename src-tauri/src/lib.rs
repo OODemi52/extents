@@ -91,6 +91,7 @@ pub fn run() {
             commands::renderer::swap_requested_texture,
             commands::renderer::update_viewport,
             commands::renderer::update_transform,
+            commands::renderer::set_frame_opening,
             commands::renderer::set_clipping_preview,
             commands::renderer::pick_white_balance,
             commands::renderer::resize_surface,

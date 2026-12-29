@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
+use crate::renderer::FrameOpening;
 use crate::renderer::{
     DisplayScopeKind, FullImageInfo, InspectionSnapshot, RenderState, RendererManager,
 };
@@ -112,6 +113,20 @@ pub fn pick_white_balance(
         Ok(manager) => manager.pick_white_balance(&path, x, y),
         Err(error) => Err(error),
     }
+}
+
+#[tauri::command]
+pub async fn set_frame_opening(
+    bounds: Option<FrameOpening>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let handle = state.renderer_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        RendererManager::lock(&handle)?.set_frame_opening(bounds);
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("Frame update failed: {error}"))?
 }
 
 #[tauri::command]

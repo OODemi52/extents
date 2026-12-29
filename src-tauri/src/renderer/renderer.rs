@@ -11,6 +11,7 @@ use super::processing_graph::{ImageProcessingGraph, PendingScope};
 use super::schedule::{RenderSchedule, RenderState};
 use super::source_recipe::{RenderRecipe, SourceRecipe};
 use super::viewer::Viewer;
+use super::FrameOpening;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
 use anyhow::Result;
@@ -31,6 +32,7 @@ pub struct Renderer {
     has_image: bool,
     full_source_path: Option<String>,
     presentation_suspended: bool,
+    opening: Option<FrameOpening>,
 }
 
 impl Renderer {
@@ -74,6 +76,7 @@ impl Renderer {
             has_image: false,
             full_source_path: None,
             presentation_suspended: false,
+            opening: None,
         };
 
         renderer.refresh_texture_inspection();
@@ -346,6 +349,11 @@ impl Renderer {
         self.render();
     }
 
+    pub fn set_frame_opening(&mut self, bounds: Option<FrameOpening>) {
+        self.opening = bounds;
+        self.display_resources.set_opening(&self.gpu.queue, bounds);
+    }
+
     pub fn should_render(&self) -> bool {
         self.render_schedule.should_render()
     }
@@ -396,19 +404,24 @@ impl Renderer {
             });
 
         {
+            let glass = self.opening.filter(|_| self.surface.transparent());
+            let background = if glass.is_some() {
+                wgpu::Color::TRANSPARENT
+            } else {
+                wgpu::Color {
+                    r: 0.01,
+                    g: 0.01,
+                    b: 0.01,
+                    a: 1.0,
+                }
+            };
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // Need to change here to make backgorund of renderer customizeable
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.01,
-                            g: 0.01,
-                            b: 0.01,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(background),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -418,6 +431,14 @@ impl Renderer {
                 occlusion_query_set: None,
             });
 
+            if let Some(bounds) = glass {
+                self.display_resources.draw_backdrop(
+                    &mut render_pass,
+                    bounds,
+                    self.surface.width(),
+                    self.surface.height(),
+                );
+            }
             if self.has_image && !self.presentation_suspended {
                 // The viewport controls fit and picking. A panned or zoomed photo
                 // can extend underneath translucent controls anywhere in the window.

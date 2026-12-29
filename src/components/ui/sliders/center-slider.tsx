@@ -20,7 +20,11 @@ const TRACK_GRADIENTS: Record<string, string> = {
   "bg-linear-to-r from-green-500 to-pink-500":
     "linear-gradient(to right, rgb(34 197 94), rgb(236 72 153))",
   "bg-linear-to-r from-zinc-700 to-zinc-500":
-    "linear-gradient(to right, rgba(63, 63, 70, 0.84), rgba(145, 145, 155, 0.8))",
+    "linear-gradient(to right, #48484d, #737378 50%, #bdbdc2)",
+  vibrance:
+    "linear-gradient(90deg, #6c6b71, #8d9099 38%, #9d9ba1 50%, #a07f90 65%, #bc9368 78%, #73a990 89%, #839ac2)",
+  saturation:
+    "linear-gradient(90deg, #626267, #818185 37%, #9b989c 50%, #cd7773 62%, #eaaf64 73%, #5fba8c 86%, #709af2)",
 };
 
 export function CenteredSlider({
@@ -92,6 +96,7 @@ export function CenteredSlider({
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-xl ${trackGradient ? "" : (trackColor ?? "bg-zinc-700")}`}
+          data-slider-ramp=""
           style={
             trackGradient
               ? { backgroundImage: "var(--slider-track-gradient)" }

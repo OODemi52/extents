@@ -79,7 +79,7 @@ export function SliderHeading({
     : `${prefix}${value.toFixed(precision)}${unit ? ` ${unit}` : ""}`;
 
   return (
-    <div className="flex min-h-5 items-center justify-between gap-2">
+    <div className="slider-heading flex min-h-5 items-center justify-between gap-2">
       <button
         aria-label={`Reset ${label.toLowerCase()}`}
         className={`editor-focus-ring group relative h-5 min-w-0 bg-transparent p-0 text-left text-xs font-medium text-zinc-300 transition-colors ${

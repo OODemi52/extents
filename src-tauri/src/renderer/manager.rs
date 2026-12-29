@@ -1,3 +1,4 @@
+use super::FrameOpening;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -21,12 +22,16 @@ pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 /// request-aware image loads.
 pub struct RendererManager {
     renderer: Option<Renderer>,
+    opening: Option<FrameOpening>,
 }
 
 impl RendererManager {
     /// Creates a renderer manager with no initialized renderer.
     pub fn new() -> Self {
-        Self { renderer: None }
+        Self {
+            renderer: None,
+            opening: None,
+        }
     }
 
     /// Locks a shared renderer manager handle.
@@ -64,6 +69,7 @@ impl RendererManager {
             Err(error) => return Err(error.to_string()),
         };
 
+        renderer.set_frame_opening(self.opening);
         renderer.render();
 
         self.renderer = Some(renderer);
@@ -157,6 +163,22 @@ impl RendererManager {
     pub fn update_transform(&mut self, scale: f32, offset_x: f32, offset_y: f32) {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.update_transform(scale, offset_x, offset_y);
+            renderer.render();
+        }
+    }
+
+    /// The layout observer may report the initial frame before the GPU is ready.
+    pub fn set_frame_opening(&mut self, bounds: Option<FrameOpening>) {
+        let opening = bounds.filter(|frame| {
+            let [left, top, right, bottom] = frame.rect;
+            left < right && top < bottom
+        });
+        if self.opening == opening {
+            return;
+        }
+        self.opening = opening;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_frame_opening(opening);
             renderer.render();
         }
     }

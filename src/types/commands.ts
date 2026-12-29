@@ -23,6 +23,12 @@ export interface CommandArgs {
   get_display_scope: DisplayScopeRequest & { packed?: boolean };
   get_gamut_scope: GamutScopeRequest & { packed?: boolean };
   get_source_white_balance: { path: string; recipe: EditRecipe };
+  set_frame_opening: {
+    bounds: {
+      rect: [left: number, top: number, right: number, bottom: number];
+      radius: number;
+    } | null;
+  };
   set_clipping_preview: { shadows: boolean; highlights: boolean };
   pick_white_balance: { path: string; x: number; y: number };
   get_home_dir: null;
@@ -102,6 +108,7 @@ export interface CommandReturn {
   get_display_scope: ArrayBuffer | number[] | DisplayScope | null;
   get_gamut_scope: ArrayBuffer | number[] | GamutScope | null;
   get_source_white_balance: WhiteBalanceInspection | null;
+  set_frame_opening: void;
   set_clipping_preview: void;
   pick_white_balance: WhiteBalance;
   get_home_dir: string;

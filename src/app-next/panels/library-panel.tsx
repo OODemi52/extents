@@ -1,12 +1,13 @@
 import { memo } from "react";
 import { Button } from "@heroui/react";
-import { FolderOpenIcon } from "@phosphor-icons/react";
+import { FolderOpenIcon, GearSixIcon } from "@phosphor-icons/react";
 
 import { usePanelResize } from "../hooks/use-panel-resize";
 import { usePanelWidthLimit } from "../hooks/use-panel-width-limit";
 
 import { AnimatedSidePanel } from "@/components/ui/animated-side-panel";
 import { FileTree } from "@/features/file-browser/components/file-tree";
+import { useSettingsStore } from "@/features/settings/stores/settings-store";
 import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -23,6 +24,7 @@ export const LibraryPanel = memo(function LibraryPanel({
   );
   const width = useLayoutStore((state) => state.sidebarWidth);
   const setWidth = useLayoutStore((state) => state.setSidebarWidth);
+  const openSettings = useSettingsStore((state) => state.openSettingsModal);
   const minWidth = Math.max(190, SIDEBAR_MIN_WIDTH);
   const maxWidth = usePanelWidthLimit(SIDEBAR_MAX_WIDTH, minWidth);
   const { liveWidth, resizing, separatorProps } = usePanelResize({
@@ -57,6 +59,17 @@ export const LibraryPanel = memo(function LibraryPanel({
         </Button>
         <div className="next-library-tree">
           <FileTree />
+        </div>
+        <div className="next-library-footer">
+          <Button
+            className="next-settings"
+            size="sm"
+            variant="ghost"
+            onPress={openSettings}
+          >
+            <GearSixIcon size={18} />
+            Settings
+          </Button>
         </div>
         <div
           {...separatorProps}

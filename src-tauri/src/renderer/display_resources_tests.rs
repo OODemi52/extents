@@ -3,6 +3,7 @@ use super::display_resources::DisplayResources;
 use super::output::{read_output_image, RenderSettings};
 use super::texture::{ImageTexture, DISPLAY_TEXTURE_FORMAT};
 use super::viewer::Viewer;
+use super::FrameOpening;
 
 #[test]
 #[ignore = "requires a working GPU adapter"]
@@ -100,6 +101,81 @@ fn zoom_reveals_photo_beneath_the_filmstrip_while_picking_stays_in_the_editor() 
     }
 }
 
+#[test]
+#[ignore = "requires a working GPU adapter"]
+fn frosted_frame_only_changes_pixels_outside_the_canvas() {
+    let gpu = GpuContext::new().unwrap();
+    let mut input = ImageTexture::new_display_output(&gpu.device, &gpu.queue);
+    let pixels = (0..120)
+        .flat_map(|i| [(i % 2) as f32, 0.25, 0.5, 1.0])
+        .collect::<Vec<_>>();
+    input.update(&gpu.device, &gpu.queue, &pixels, 12, 10);
+    let mut display = DisplayResources::new(&gpu.device, DISPLAY_TEXTURE_FORMAT, input.view());
+    display.update_vertices_for_surface(&gpu.queue, 12, 10, 12, 10);
+    let target = window_texture(&gpu, 12, 10);
+    let read = |tex| {
+        read_output_image(
+            &gpu.device,
+            &gpu.queue,
+            tex,
+            12,
+            10,
+            &RenderSettings::default(),
+        )
+        .unwrap()
+    };
+    let source = read(input.texture());
+    present(&gpu, &display, &target);
+    let original = read(&target);
+    let bounds = FrameOpening {
+        rect: [3, 2, 9, 9],
+        radius: 0,
+    };
+    display.set_opening(&gpu.queue, Some(bounds));
+    display.update_transform(&gpu.queue, 1.0, 0.0, 0.0, 0.0);
+    draw_window(&gpu, &display, &target, Some(bounds), false);
+    let empty = read(&target);
+    draw_window(&gpu, &display, &target, Some(bounds), true);
+    let frosted = read(&target);
+    for (x, y, pixel) in frosted.enumerate_pixels() {
+        let inside = (3..9).contains(&x) && (2..9).contains(&y);
+        let bg = empty.get_pixel(x, y).0;
+        if inside {
+            assert_eq!(pixel, original.get_pixel(x, y), "inside {x},{y}");
+            assert_eq!(bg[3], 255);
+            assert!(bg[0] == bg[1] && bg[0] == bg[2] && (24..=26).contains(&bg[0]));
+        } else {
+            assert_eq!(bg[3], 0, "outside {x},{y}");
+            assert!(
+                (1..255).contains(&pixel[0]),
+                "softening at {x},{y}: {pixel:?}"
+            );
+        }
+    }
+    let rounded = FrameOpening {
+        radius: 3,
+        ..bounds
+    };
+    display.set_opening(&gpu.queue, Some(rounded));
+    draw_window(&gpu, &display, &target, Some(rounded), false);
+    let corners = read(&target);
+    assert_eq!(corners.get_pixel(3, 2)[3], 0);
+    assert!((1..255).contains(&corners.get_pixel(4, 2)[3]));
+    // The top middle pixel center is half a pixel from the arc's axis.
+    let expected = ((3.5 - 0.5f32.hypot(2.5)) * 255.0).round() as u8;
+    assert!(corners.get_pixel(6, 2)[3].abs_diff(expected) <= 1);
+    assert_eq!(corners.get_pixel(6, 3)[3], 255);
+    draw_window(&gpu, &display, &target, Some(rounded), true);
+    let photo = read(&target);
+    assert_ne!(photo.get_pixel(3, 2), original.get_pixel(3, 2));
+    assert_eq!(photo.get_pixel(6, 3), original.get_pixel(6, 3));
+
+    display.set_opening(&gpu.queue, None);
+    present(&gpu, &display, &target);
+    assert_eq!(read(&target), original);
+    assert_eq!(read(input.texture()), source);
+}
+
 fn window_texture(gpu: &GpuContext, width: u32, height: u32) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Window presentation fixture"),
@@ -118,6 +194,16 @@ fn window_texture(gpu: &GpuContext, width: u32, height: u32) -> wgpu::Texture {
 }
 
 fn present(gpu: &GpuContext, display: &DisplayResources, target: &wgpu::Texture) {
+    draw_window(gpu, display, target, None, true);
+}
+
+fn draw_window(
+    gpu: &GpuContext,
+    display: &DisplayResources,
+    target: &wgpu::Texture,
+    opening: Option<FrameOpening>,
+    photo: bool,
+) {
     let view = target.create_view(&Default::default());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     {
@@ -128,7 +214,11 @@ fn present(gpu: &GpuContext, display: &DisplayResources, target: &wgpu::Texture)
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(if opening.is_some() {
+                        wgpu::Color::TRANSPARENT
+                    } else {
+                        wgpu::Color::BLACK
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -136,7 +226,12 @@ fn present(gpu: &GpuContext, display: &DisplayResources, target: &wgpu::Texture)
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        display.draw(&mut pass);
+        if let Some(bounds) = opening {
+            display.draw_backdrop(&mut pass, bounds, target.width(), target.height());
+        }
+        if photo {
+            display.draw(&mut pass);
+        }
     }
     gpu.queue.submit([encoder.finish()]);
 }

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod material;
 mod state;
 mod window;
 
