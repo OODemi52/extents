@@ -35,34 +35,43 @@ type BasicAdjustmentsPanelProps = {
 export const BasicAdjustmentsPanel = ({
   active = true,
 }: BasicAdjustmentsPanelProps) => {
-  const { recipe, setAdjustment } = useBasicAdjustments(active);
+  const { ready, session, recipe, setAdjustment } = useBasicAdjustments(active);
 
   return (
-    <Accordion
-      {...EDIT_PANEL_ACCORDION_PROPS}
-      defaultExpandedKeys={["basic-adjustments", "color"]}
+    <div
+      key={session}
+      aria-busy={active && !ready}
+      className="adjustments"
+      inert={!ready}
     >
-      {sections.map((section) => (
-        <EditPanelSection
-          key={section.id}
-          icon={section.icon}
-          id={section.id}
-          title={section.title}
-        >
-          {section.id === "color" && <WhiteBalanceControls active={active} />}
-          {section.controls.map(({ field, label, range, step, trackColor }) => (
-            <CenteredSlider
-              key={field}
-              defaultValue={recipe[field]}
-              label={label}
-              range={range}
-              step={step}
-              trackColor={trackColor ?? section.trackColor}
-              onValueChange={(value) => setAdjustment(field, value)}
-            />
-          ))}
-        </EditPanelSection>
-      ))}
-    </Accordion>
+      <Accordion
+        {...EDIT_PANEL_ACCORDION_PROPS}
+        defaultExpandedKeys={["basic-adjustments", "color"]}
+      >
+        {sections.map((section) => (
+          <EditPanelSection
+            key={section.id}
+            icon={section.icon}
+            id={section.id}
+            title={section.title}
+          >
+            {section.id === "color" && <WhiteBalanceControls active={active} />}
+            {section.controls.map(
+              ({ field, label, range, step, trackColor }) => (
+                <CenteredSlider
+                  key={field}
+                  defaultValue={recipe[field]}
+                  label={label}
+                  range={range}
+                  step={step}
+                  trackColor={trackColor ?? section.trackColor}
+                  onValueChange={(value) => setAdjustment(field, value)}
+                />
+              ),
+            )}
+          </EditPanelSection>
+        ))}
+      </Accordion>
+    </div>
   );
 };

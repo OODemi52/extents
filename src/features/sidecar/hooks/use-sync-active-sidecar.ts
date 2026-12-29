@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { isSelected } from "../selection";
 import { useActiveSidecarStore } from "../store/active-sidecar-store";
 
 import { api } from "@/services/api";
@@ -9,7 +10,7 @@ export function useSyncActiveSidecar() {
   const path = useActiveSidecarStore((state) => state.imagePath);
 
   useEffect(() => {
-    if (sidecar === null || path === null) {
+    if (sidecar === null || path === null || !isSelected(path)) {
       return;
     }
 

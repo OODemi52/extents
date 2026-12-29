@@ -1,77 +1,64 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
-import { useActiveSidecarStore } from "../store/active-sidecar-store";
+import { recoveredDraft } from "../draft";
+import { selectedPhoto } from "../selection";
+import { useActiveSidecarStore as edits } from "../store/active-sidecar-store";
 
 import { api } from "@/services/api";
 import { useImageStore } from "@/store/image-store";
 
 type UseLoadActiveSidecarOptions = {
-  flushSidecar: () => Promise<void>;
+  flushSidecar: () => Promise<boolean>;
 };
 
 export function useLoadActiveSidecar({
   flushSidecar,
 }: UseLoadActiveSidecarOptions) {
-  const selectedImagePath = useImageStore((state) => {
-    if (state.selectedIndex === null) {
-      return null;
-    }
-
-    return state.files[state.selectedIndex]?.path ?? null;
-  });
-  const hydrateSidecar = useActiveSidecarStore((state) => state.hydrateSidecar);
-  const clearSidecar = useActiveSidecarStore((state) => state.clearSidecar);
-  const loadRequestIdRef = useRef(0);
+  const path = useImageStore(selectedPhoto);
+  const reload = edits((state) => state.reload);
 
   useEffect(() => {
     let cancelled = false;
+    const current = () =>
+      !cancelled && selectedPhoto(useImageStore.getState()) === path;
 
-    const loadSelectedSidecar = async () => {
-      const currentState = useActiveSidecarStore.getState();
+    async function select() {
+      const before = edits.getState();
 
-      if (
-        currentState.imagePath === selectedImagePath &&
-        currentState.sidecar !== null
-      ) {
-        return;
-      }
-
-      await flushSidecar();
-
-      if (!selectedImagePath) {
-        clearSidecar();
-
-        return;
-      }
-
-      const requestId = loadRequestIdRef.current + 1;
-
-      loadRequestIdRef.current = requestId;
-
+      if (before.imagePath === path && before.sidecar) return;
+      if (before.saveError || !(await flushSidecar()) || !current()) return;
+      // React can batch A → B → A. Recheck ownership after every await,
+      // including the flush, before clearing or binding a new document.
+      if (edits.getState().dirty) return;
+      edits.getState().clearSidecar();
+      if (!path) return;
       try {
-        const sidecar = await api.sidecar.loadSidecar({
-          path: selectedImagePath,
-        });
+        const saved = await api.sidecar.loadSidecar({ path });
 
-        if (cancelled || loadRequestIdRef.current !== requestId) {
-          return;
-        }
+        if (!current()) return;
+        if (saved.source.path_hint !== path)
+          throw new Error("The returned edit belongs to a different photo.");
+        const draft = recoveredDraft(path, saved);
 
-        hydrateSidecar(selectedImagePath, sidecar);
+        edits.getState().hydrateSidecar(path, draft ?? saved);
+        if (draft)
+          edits.setState({
+            dirty: true,
+            saveError:
+              "Recovered an unsaved edit from this Mac. Review it before saving.",
+          });
       } catch (error) {
-        if (cancelled || loadRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        console.error("[active-sidecar] Failed to load sidecar:", error);
-        clearSidecar();
+        if (!current()) return;
+        edits.setState({
+          loadError: String(error).replace(/^\[load_sidecar, .*?\]: /, ""),
+        });
       }
-    };
+    }
 
-    void loadSelectedSidecar();
+    void select();
 
     return () => {
       cancelled = true;
     };
-  }, [clearSidecar, flushSidecar, hydrateSidecar, selectedImagePath]);
+  }, [flushSidecar, path, reload]);
 }

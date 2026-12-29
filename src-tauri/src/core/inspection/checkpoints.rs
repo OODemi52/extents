@@ -47,7 +47,7 @@ pub fn create_checkpoint_set(
         Ok(recipe) => recipe,
         Err(error) => return Err(error),
     };
-    let edit_recipe = match serde_json::to_value(recipe) {
+    let edit_recipe = match serde_json::to_value(&recipe) {
         Ok(value) => value,
         Err(error) => return Err(error.to_string()),
     };
@@ -57,6 +57,9 @@ pub fn create_checkpoint_set(
             Err(error) => return Err(std::convert::From::from(error)),
         };
 
+        if !manager.matches_active_edit(&request.source_path, &recipe) {
+            return Err("Wait for the selected photo and its edits to finish loading.".to_string());
+        }
         match manager.inspection_snapshot() {
             Some(snapshot) if snapshot.has_image => snapshot,
             Some(_) => return Err("Renderer has no active image to checkpoint".to_string()),
@@ -104,12 +107,26 @@ pub fn capture_checkpoint_artifact(
         Err(error) => return Err(std::convert::From::from(error)),
     };
 
+    // Look up the trusted owner before taking the renderer lock. Never hold
+    // the database lock during GPU capture or restore a stale caller recipe.
+    let checkpoint = {
+        let connection = db.connection.lock().map_err(|e| e.to_string())?;
+        get_checkpoint(&connection, job.checkpoint_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Checkpoint set no longer exists".to_string())?
+    };
+    if edit_recipe_from_value(checkpoint.edit_recipe)? != job.restore_recipe {
+        return Err("The edit changed after the checkpoint was created.".into());
+    }
     let (capture_width, capture_height) = {
         let mut manager = match RendererManager::lock(&renderer_manager) {
             Ok(value) => value,
             Err(error) => return Err(std::convert::From::from(error)),
         };
 
+        if !manager.matches_active_edit(&checkpoint.source_path, &job.restore_recipe) {
+            return Err("The photo or edit changed during capture.".into());
+        }
         match manager.capture_display_output_png_variant(
             &job.recipe,
             &job.path,

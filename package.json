@@ -6,6 +6,7 @@
   "scripts": {
     "agent:edit": "node scripts/agent-edit.mjs",
     "mcp:extents": "node scripts/extents-mcp.mjs",
+    "test:ui": "npm run build && node scripts/ui/edits.mjs",
     "test:agent": "node --test scripts/agent/*.test.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
@@ -43,6 +44,7 @@
     "@typescript-eslint/parser": "8.79.0",
     "@vitejs/plugin-react": "4.7.0",
     "autoprefixer": "^10.4.21",
+    "esbuild": "0.25.11",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "9.1.0",
     "eslint-plugin-import": "^2.32.0",
@@ -52,6 +54,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "eslint-plugin-unused-imports": "^4.4.1",
     "globals": "16.0.0",
+    "playwright-core": "1.65.1",
     "postcss": "^8.5.20",
     "prettier": "3.5.3",
     "tailwindcss": "^4.3.3",

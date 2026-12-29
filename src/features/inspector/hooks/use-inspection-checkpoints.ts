@@ -3,17 +3,13 @@ import type { CaptureInspectionCheckpointVariant } from "@/types/inspection-chec
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { DEFAULT_EDIT_RECIPE } from "@/types/sidecar";
+import { isSelected } from "@/features/sidecar/selection";
 import { api } from "@/services/api";
 import { useActiveSidecarStore } from "@/features/sidecar/store/active-sidecar-store";
 import { useInspectionWorkspaceStore } from "@/features/inspector/store/inspection-workspace-store";
 import { useImageStore } from "@/store/image-store";
 import { useImageTransformStore } from "@/store/transform-store";
 import { useLayoutStore } from "@/store/layout-store";
-
-const DEFAULT_RECIPE: EditRecipe = {
-  ...DEFAULT_EDIT_RECIPE,
-};
 
 const EXPOSURE_REFERENCE_VALUES = [-2, -1, 0, 1, 2];
 
@@ -35,6 +31,7 @@ export function useInspectionCheckpoints() {
   const scale = useImageTransformStore((state) => state.scale);
   const offsetX = useImageTransformStore((state) => state.offsetX);
   const offsetY = useImageTransformStore((state) => state.offsetY);
+  const owner = useActiveSidecarStore((state) => state.imagePath);
   const sidecar = useActiveSidecarStore((state) => state.sidecar);
   const clearCheckpoint = useInspectionWorkspaceStore(
     (state) => state.clearCheckpoint,
@@ -70,7 +67,19 @@ export function useInspectionCheckpoints() {
         throw new Error("No image is selected.");
       }
 
-      const editRecipe = sidecar?.recipe ?? DEFAULT_RECIPE;
+      const assertCurrent = () => {
+        const live = useActiveSidecarStore.getState();
+        if (
+          !isSelected(sourcePath) ||
+          live.imagePath !== sourcePath ||
+          live.sidecar?.recipe !== sidecar?.recipe
+        )
+          throw new Error("The photo or edit changed. Try capturing again.");
+      };
+      if (!sidecar || sourcePath !== owner)
+        throw new Error("Wait for the photo's edits to load.");
+      assertCurrent();
+      const editRecipe = sidecar.recipe;
       const variants = buildExposureCaptureVariants(editRecipe);
       const total = variants.length;
       let checkpointId: number | null = null;
@@ -107,6 +116,7 @@ export function useInspectionCheckpoints() {
 
           await waitForProgressPaint();
 
+          assertCurrent();
           await api.inspection.captureCheckpointArtifact({
             checkpointId: checkpoint.id,
             variantIndex: index,
@@ -124,6 +134,7 @@ export function useInspectionCheckpoints() {
           await waitForProgressPaint();
         }
 
+        assertCurrent();
         await waitForCaptureCompletionDisplay();
       } catch (error) {
         if (checkpointId !== null) {
@@ -192,7 +203,7 @@ export function useInspectionCheckpoints() {
     deleteCheckpoint,
     deleteCurrentImageCheckpoints,
     deleteAllCheckpoints,
-    canCapture: Boolean(sourcePath),
+    canCapture: Boolean(sourcePath && owner === sourcePath && sidecar),
     canDeleteCurrentImageCheckpoints: Boolean(sourcePath),
   };
 }

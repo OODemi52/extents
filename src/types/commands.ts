@@ -91,7 +91,7 @@ export interface CommandArgs {
   clear_cache: { cacheType: CacheType };
   load_sidecar: { path: string };
   save_sidecar: { path: string; sidecar: Sidecar };
-  sync_sidecar: { path?: string; sidecar: Sidecar };
+  sync_sidecar: { path: string; sidecar: Sidecar };
 }
 
 export interface CommandReturn {

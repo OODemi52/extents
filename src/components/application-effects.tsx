@@ -1,5 +1,6 @@
 import { memo } from "react";
 
+import { SaveNotice } from "@/features/sidecar/save-notice";
 import { useActiveSidecar } from "@/features/sidecar/hooks/use-active-sidecar";
 import { useFilteredSelectionSync } from "@/features/filter/hooks/use-filtered-files";
 import { useCacheSize } from "@/features/settings/system/hooks/use-cache-size";
@@ -28,7 +29,7 @@ const CacheEffects = memo(function CacheEffects() {
 const SidecarEffects = memo(function SidecarEffects() {
   useActiveSidecar();
 
-  return null;
+  return <SaveNotice />;
 });
 
 const FilteredSelectionEffects = memo(function FilteredSelectionEffects() {

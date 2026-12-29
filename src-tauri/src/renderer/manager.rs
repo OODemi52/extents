@@ -399,6 +399,14 @@ impl RendererManager {
         }
     }
 
+    pub fn matches_active_edit(&self, source: &str, recipe: &EditRecipe) -> bool {
+        self.renderer.as_ref().is_some_and(|renderer| {
+            renderer
+                .scope_request(source, Some(recipe), renderer.process_version())
+                .is_some()
+        })
+    }
+
     /// Captures one display-output variant while restoring the live edit recipe afterward.
     ///
     /// This temporarily mutates the live renderer. A future offscreen capture/export

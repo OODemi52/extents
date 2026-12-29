@@ -25,16 +25,15 @@ pub async fn save_sidecar(path: String, sidecar: Sidecar) -> Result<EditRevision
 }
 
 #[tauri::command]
-pub fn sync_sidecar(
-    path: Option<String>,
-    sidecar: Sidecar,
-    state: State<AppState>,
-) -> Result<(), String> {
+pub fn sync_sidecar(path: String, sidecar: Sidecar, state: State<AppState>) -> Result<(), String> {
+    if !sidecar.belongs_to(&path) {
+        return Err("This edit belongs to another photo".into());
+    }
     if let Err(error) = sidecar.validate("<active image>") {
         return Err(error.to_string());
     }
     match RendererManager::lock(&state.renderer_manager) {
-        Ok(mut manager) => manager.sync_sidecar(path.as_deref(), &sidecar),
+        Ok(mut manager) => manager.sync_sidecar(Some(&path), &sidecar),
         Err(error) => return Err(error),
     }
     Ok(())
