@@ -267,11 +267,21 @@ export const VirtualGrid = memo(
           const clampedAtBottom =
             height > previousViewport.height &&
             Math.abs(top - (element.scrollHeight - element.clientHeight)) < 1;
+          // During a reversal WebKit can clamp at an intermediate height
+          // before delivering resize. Keep a previously pinned last row
+          // while it still intersects the viewport, even short of the new end.
+          const selectedBottom = selectedTop + previousGeometry.cellSize;
+          const pinnedLastRow =
+            selectedBottom === previousGeometry.totalHeight &&
+            previousViewport.scrollTop + previousViewport.height >=
+              selectedBottom &&
+            selectedTop < top + previousViewport.height;
           const keepSelection =
             selected >= 0 &&
             selectedTop >= top &&
-            selectedTop + previousGeometry.cellSize <=
-              top + (clampedAtBottom ? height : previousViewport.height);
+            (pinnedLastRow ||
+              selectedBottom <=
+                top + (clampedAtBottom ? height : previousViewport.height));
           const anchor = keepSelection
             ? selected
             : Math.floor(top / previousGeometry.rowStride) *

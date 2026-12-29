@@ -170,14 +170,47 @@ await withEditor(async (page) => {
   await visible(grid, "C.png");
   await resize(1440, 930);
   await visible(grid, "C.png");
+  // WebKit can clamp the bottom at an intermediate, taller size that
+  // never reaches the resize listener before the drag reverses.
+  await grid.evaluate((el) => {
+    el.scrollTop = el.scrollHeight - el.clientHeight - 40;
+    el.style.height = el.clientHeight - 2 + "px";
+    window.dispatchEvent(new Event("resize"));
+    el.style.width = el.clientWidth - 60 + "px";
+    window.dispatchEvent(new Event("resize"));
+  });
+  await frames();
+  await visible(grid, "C.png");
+  await grid.evaluate((el) => {
+    el.style.width = "";
+    el.style.height = "";
+  });
+  await frames();
   // Freeze two successive column changes at their first frame. The second
   // animation must start from the old on-screen row, not the old scroll offset.
+  // Pause in the resize task so a slow test runner cannot miss the animation.
+  const freezeNextReflow = () =>
+    grid.evaluate((el) => {
+      window.addEventListener(
+        "resize",
+        () => {
+          const option = document.getElementById(
+            el.getAttribute("aria-activedescendant"),
+          );
+          const animation = option.parentElement.getAnimations()[0];
+          animation.pause();
+          animation.currentTime = 0;
+        },
+        { once: true },
+      );
+    });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await frames();
   for (const [width, height] of [
     [1280, 800],
     [1024, 600],
   ]) {
+    await freezeNextReflow();
     await resize(width, height);
     const inside = await grid.evaluate((el) => {
       const option = document.getElementById(
@@ -185,9 +218,7 @@ await withEditor(async (page) => {
       );
       const animation = option.parentElement.getAnimations()[0];
 
-      if (!animation) return false;
-      animation.pause();
-      animation.currentTime = 0;
+      if (animation?.playState !== "paused") return false;
       const item = option.getBoundingClientRect();
       const box = el.getBoundingClientRect();
 
@@ -217,15 +248,8 @@ await withEditor(async (page) => {
   await visible(grid, "C.png");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await frames();
+  await freezeNextReflow();
   await resize(1384, 800);
-  await grid.evaluate((el) => {
-    const option = document.getElementById(
-      el.getAttribute("aria-activedescendant"),
-    );
-    const animation = option.parentElement.getAnimations()[0];
-    animation.pause();
-    animation.currentTime = 0;
-  });
   await resize(1240, 800);
   await visible(grid, "C.png");
   await grid.evaluate((el) => {
