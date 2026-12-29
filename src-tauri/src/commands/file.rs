@@ -67,16 +67,18 @@ pub fn start_folder_scan(folder_path: String, app_handle: tauri::AppHandle) -> R
             let mut valid_files: Vec<FileMetadata> = Vec::new();
             let mut exif_paths: Vec<String> = Vec::new();
 
-            let all_files: Vec<_> = std::fs::read_dir(&scan_path)
-                .map_err(|error| {
-                    anyhow!(
-                        "Failed to read directory {}: {}",
-                        scan_path.display(),
-                        error
-                    )
-                })?
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap_or_default();
+            let all_files: Vec<_> = match std::fs::read_dir(&scan_path).map_err(|error| {
+                anyhow!(
+                    "Failed to read directory {}: {}",
+                    scan_path.display(),
+                    error
+                )
+            }) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            }
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
 
             for file in &all_files {
                 let path = file.path();
@@ -107,16 +109,24 @@ pub fn start_folder_scan(folder_path: String, app_handle: tauri::AppHandle) -> R
 
             let total_file_count = valid_files.len();
 
-            emit_handle
+            match emit_handle
                 .emit("folder-total", total_file_count)
-                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                .map_err(|e| anyhow::anyhow!(e.to_string()))
+            {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
             valid_files.sort_by(|a, b| UniCase::new(&a.file_name).cmp(&UniCase::new(&b.file_name)));
 
             for batch in valid_files.chunks(SCAN_BATCH_SIZE) {
-                emit_handle
+                match emit_handle
                     .emit("folder-scan-batch", batch.to_vec())
-                    .map_err(|e| anyhow!(e.to_string()))?;
+                    .map_err(|e| anyhow!(e.to_string()))
+                {
+                    Ok(value) => value,
+                    Err(error) => return Err(std::convert::From::from(error)),
+                };
             }
 
             log::info!(

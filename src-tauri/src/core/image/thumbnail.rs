@@ -16,12 +16,19 @@ pub async fn get_or_create_thumbnail(
     cache_manager: &CacheManager,
     original_path: &str,
 ) -> Result<ThumbnailInfo, String> {
-    let cache_path = cache_manager.get_cache_path(original_path, CacheType::Thumbnail)?;
+    let cache_path = match cache_manager.get_cache_path(original_path, CacheType::Thumbnail) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     if cache_path.exists() {
         info!("[thumbnail] cache hit {}", original_path);
-        let (width, height) = image_dimensions(&cache_path)
-            .map_err(|error| format!("Thumbnail dimensions error: {error}"))?;
+        let (width, height) = match image_dimensions(&cache_path)
+            .map_err(|error| format!("Thumbnail dimensions error: {error}"))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
         return Ok(ThumbnailInfo {
             path: cache_path,
@@ -36,8 +43,12 @@ pub async fn get_or_create_thumbnail(
     let inflight_sender = loop {
         if cache_path.exists() {
             info!("[thumbnail] cache hit {}", original_path);
-            let (width, height) = image_dimensions(&cache_path)
-                .map_err(|error| format!("Thumbnail dimensions error: {error}"))?;
+            let (width, height) = match image_dimensions(&cache_path)
+                .map_err(|error| format!("Thumbnail dimensions error: {error}"))
+            {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
             return Ok(ThumbnailInfo {
                 path: cache_path,
@@ -47,9 +58,10 @@ pub async fn get_or_create_thumbnail(
         }
 
         let (inflight_sender, mut inflight_receiver, should_generate) = {
-            let mut map = inflight
-                .lock()
-                .map_err(|_| "Thumbnail inflight lock error")?;
+            let mut map = match inflight.lock().map_err(|_| "Thumbnail inflight lock error") {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
             if let Some(existing) = map.get(&cache_path) {
                 (existing.clone(), existing.subscribe(), false)
@@ -88,9 +100,15 @@ pub async fn get_or_create_thumbnail(
 
     pool.spawn(move || {
         let result: Result<(PathBuf, u32, u32), anyhow::Error> = (|| {
-            generate_thumbnail(&owned_path, &cache_path_clone)?;
+            match generate_thumbnail(&owned_path, &cache_path_clone) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
-            let (width, height) = image_dimensions(&cache_path_clone)?;
+            let (width, height) = match image_dimensions(&cache_path_clone) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
 
             Ok((cache_path_clone, width, height))
         })();
@@ -109,10 +127,13 @@ pub async fn get_or_create_thumbnail(
         }
     });
 
-    match receiver
+    match match receiver
         .await
-        .map_err(|error| format!("Thumbnail generation cancelled: {error}"))?
+        .map_err(|error| format!("Thumbnail generation cancelled: {error}"))
     {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    } {
         Ok((path, width, height)) => Ok(ThumbnailInfo {
             path,
             width,

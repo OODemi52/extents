@@ -14,7 +14,6 @@ import { cn } from "@/lib/cn";
 import { useFileSystemStore } from "@/features/file-browser/store/file-system-store";
 
 const INDENT_SIZE = 18;
-const GUIDE_OFFSET = 12;
 
 export const FileTree = memo(function FileTree() {
   const visibleNodes = useVisibleNodes();
@@ -100,48 +99,6 @@ export const FileTree = memo(function FileTree() {
               key={node.id}
               className="relative isolate flex min-h-10 items-center rounded-xl px-1"
             >
-              {node.level > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-0"
-                >
-                  {node.ancestorGuideContinuations.map(
-                    (shouldContinue, level) =>
-                      shouldContinue ? (
-                        <span
-                          key={level}
-                          className="absolute inset-y-0 w-px bg-white/[0.085]"
-                          style={{ left: GUIDE_OFFSET + level * INDENT_SIZE }}
-                        />
-                      ) : null,
-                  )}
-                  <span
-                    className="absolute top-0 h-1/2 w-3 rounded-bl-md border-b border-l border-white/[0.085]"
-                    style={{
-                      left: GUIDE_OFFSET + (node.level - 1) * INDENT_SIZE,
-                    }}
-                  />
-                  {node.hasNextSibling ? (
-                    <span
-                      className="absolute bottom-0 h-1/2 w-px bg-white/[0.085]"
-                      style={{
-                        left: GUIDE_OFFSET + (node.level - 1) * INDENT_SIZE,
-                      }}
-                    />
-                  ) : null}
-                </span>
-              ) : null}
-
-              {isOpen && node.children.length > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute bottom-0 z-0 h-1/2 w-px bg-white/[0.085]"
-                  style={{
-                    left: GUIDE_OFFSET + node.level * INDENT_SIZE,
-                  }}
-                />
-              ) : null}
-
               {isSelected ? (
                 <span
                   aria-hidden="true"
@@ -176,6 +133,7 @@ export const FileTree = memo(function FileTree() {
                   <FolderSimpleIcon
                     className="shrink-0 text-zinc-500"
                     size={16}
+                    weight="fill"
                   />
                 )}
                 <span className="min-w-0 truncate" title={node.name}>

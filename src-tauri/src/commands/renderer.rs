@@ -6,7 +6,10 @@ use tauri::State;
 #[tauri::command]
 pub fn init_renderer(state: State<AppState>) -> Result<(), String> {
     let window = state.window.clone();
-    let mut manager = RendererManager::lock(&state.renderer_manager)?;
+    let mut manager = match RendererManager::lock(&state.renderer_manager) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     manager.init_renderer(window)
 }
@@ -160,7 +163,10 @@ pub fn resume_renderer_presentation(
 pub fn get_renderer_inspection(
     state: State<AppState>,
 ) -> Result<Option<InspectionSnapshot>, String> {
-    let manager = RendererManager::lock(&state.renderer_manager)?;
+    let manager = match RendererManager::lock(&state.renderer_manager) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(manager.inspection_snapshot())
 }

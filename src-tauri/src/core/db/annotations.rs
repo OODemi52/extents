@@ -24,7 +24,7 @@ pub type FlagEntry = AnnotationEntry<String>;
 
 /// Initializes the image annotation table.
 pub fn init_annotations_table(connection: &Connection) -> Result<(), Box<dyn Error>> {
-    connection.execute(
+    match connection.execute(
         "
         CREATE TABLE IF NOT EXISTS image_annotations (
             file_path TEXT PRIMARY KEY,
@@ -34,12 +34,18 @@ pub fn init_annotations_table(connection: &Connection) -> Result<(), Box<dyn Err
         );
         ",
         [],
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    connection.execute(
+    match connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_image_annotations_path ON image_annotations(file_path);",
         [],
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(())
 }
@@ -55,10 +61,13 @@ pub fn set_rating_values(
 
     let timestamp = now_timestamp();
 
-    let transaction = connection.transaction()?;
+    let transaction = match connection.transaction() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     {
-        let mut statement = transaction.prepare(
+        let mut statement = match transaction.prepare(
             "
             INSERT INTO image_annotations (file_path, rating, updated_at)
             VALUES (?1, ?2, ?3)
@@ -66,16 +75,25 @@ pub fn set_rating_values(
                 rating=excluded.rating,
                 updated_at=excluded.updated_at;
             ",
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
         for entry in entries {
             let rating_value = entry.value.clamp(0, 5);
 
-            statement.execute(params![entry.path, rating_value, timestamp])?;
+            match statement.execute(params![entry.path, rating_value, timestamp]) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
         }
     }
 
-    transaction.commit()?;
+    match transaction.commit() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     info!("[annotations] persisted ratings count={}", entries.len());
 
@@ -93,7 +111,7 @@ pub fn set_flag_value(
         _ => "unflagged",
     };
 
-    connection.execute(
+    match connection.execute(
         "
         INSERT INTO image_annotations (file_path, flag, updated_at)
         VALUES (?1, ?2, ?3)
@@ -102,7 +120,10 @@ pub fn set_flag_value(
             updated_at=excluded.updated_at;
         ",
         params![path, flag_status_match, now_timestamp()],
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     info!(
         "[annotations] persisted flag path={} flag={}",
@@ -122,10 +143,13 @@ pub fn set_flag_values(
     }
 
     let timestamp = now_timestamp();
-    let transaction = connection.transaction()?;
+    let transaction = match connection.transaction() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     {
-        let mut statement = transaction.prepare(
+        let mut statement = match transaction.prepare(
             "
             INSERT INTO image_annotations (file_path, flag, updated_at)
             VALUES (?1, ?2, ?3)
@@ -133,7 +157,10 @@ pub fn set_flag_values(
                 flag=excluded.flag,
                 updated_at=excluded.updated_at;
             ",
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
         for entry in entries {
             let flag_status_match = match entry.value.as_str() {
@@ -141,11 +168,17 @@ pub fn set_flag_values(
                 _ => "unflagged",
             };
 
-            statement.execute(params![entry.path, flag_status_match, timestamp])?;
+            match statement.execute(params![entry.path, flag_status_match, timestamp]) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
         }
     }
 
-    transaction.commit()?;
+    match transaction.commit() {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     info!("[annotations] persisted flags count={}", entries.len());
 
@@ -170,18 +203,36 @@ pub fn get_annotation_values(
         placeholders
     );
 
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = match connection.prepare(&sql) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    let rows = statement.query_map(rusqlite::params_from_iter(paths), |row| {
+    let rows = match statement.query_map(rusqlite::params_from_iter(paths), |row| {
         Ok(ImageAnnotationEntry {
-            file_path: row.get(0)?,
-            rating: row.get(1)?,
-            flag: row.get(2)?,
+            file_path: match row.get(0) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
+            rating: match row.get(1) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
+            flag: match row.get(2) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            },
         })
-    })?;
+    }) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     for row in rows {
-        results.push(row?);
+        results.push(match row {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        });
     }
 
     Ok(results)

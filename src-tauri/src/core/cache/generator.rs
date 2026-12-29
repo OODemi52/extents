@@ -63,7 +63,10 @@ fn generate_scaled_image(
         EmbeddedPreviewPolicy::MinSize(MINIMUM_EMBEDDED_PREVIEW_SIZE)
     };
 
-    let source_image = decode_derived_image(original_path, embedded_preview)?;
+    let source_image = match decode_derived_image(original_path, embedded_preview) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     generate_scaled_image_from_image(source_image, cache_path, max_long_edge, jpeg_quality)
 }
@@ -82,8 +85,14 @@ fn generate_scaled_image_prefetch(
         EmbeddedPreviewPolicy::MinSize(MINIMUM_EMBEDDED_PREVIEW_SIZE)
     };
 
-    let maybe_source =
-        decode_derived_image_prefetch(original_path, embedded_preview, Some(raw_fallback_limit))?;
+    let maybe_source = match decode_derived_image_prefetch(
+        original_path,
+        embedded_preview,
+        Some(raw_fallback_limit),
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     let Some(source_image) = maybe_source else {
         return Ok(());
@@ -106,10 +115,16 @@ fn generate_scaled_image_from_image(
     let result_image = if target_width == image_width && target_height == image_height {
         source_image
     } else {
-        resize_image(&mut source_image, target_width, target_height)?
+        match resize_image(&mut source_image, target_width, target_height) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     };
 
-    save_as_jpeg(cache_path, &result_image, jpeg_quality)?;
+    match save_as_jpeg(cache_path, &result_image, jpeg_quality) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(())
 }
@@ -147,25 +162,31 @@ fn resize_image(
 ) -> Result<RgbaImage, anyhow::Error> {
     let (source_width, source_height) = source_image.dimensions();
 
-    let source_ref = fast_image_resize::images::ImageRef::new(
+    let source_ref = match fast_image_resize::images::ImageRef::new(
         source_width,
         source_height,
         source_image.as_raw(),
         fast_image_resize::PixelType::U8x4,
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     let mut destination_image =
         fast_image_resize::images::Image::new(width, height, source_ref.pixel_type());
 
     let mut resizer = fast_image_resize::Resizer::new();
 
-    resizer.resize(
+    match resizer.resize(
         &source_ref,
         &mut destination_image,
         &fast_image_resize::ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
             fast_image_resize::FilterType::Lanczos3,
         )),
-    )?;
+    ) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     image::RgbaImage::from_raw(width, height, destination_image.into_vec())
         .ok_or_else(|| anyhow::anyhow!("Failed to create image from resized data"))
@@ -174,11 +195,17 @@ fn resize_image(
 fn save_as_jpeg(path: &Path, image: &RgbaImage, quality: u8) -> Result<(), anyhow::Error> {
     let rgb_image = rgba_to_rgb(image);
 
-    let file = File::create(path)?;
+    let file = match File::create(path) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     let mut encoder = JpegEncoder::new_with_quality(file, quality);
 
-    encoder.encode_image(&rgb_image)?;
+    match encoder.encode_image(&rgb_image) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(())
 }

@@ -76,13 +76,20 @@ pub async fn capture_inspection_checkpoint_artifact(
     request: CaptureInspectionCheckpointArtifactRequest,
     state: State<'_, AppState>,
 ) -> Result<InspectionCheckpointArtifact, String> {
-    let app_data_dir = state
+    let app_data_dir = match state
         .window
         .app_handle()
         .path()
         .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    let artifact_dir = checkpoint_artifact_dir(app_data_dir)?;
+        .map_err(|error| error.to_string())
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
+    let artifact_dir = match checkpoint_artifact_dir(app_data_dir) {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
     let renderer_manager = state.renderer_manager.clone();
     let db = state.db.clone();
     let artifact_request = InspectionCheckpointArtifactCaptureInput {

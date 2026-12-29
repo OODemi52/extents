@@ -79,7 +79,10 @@ impl RendererManager {
         let preview_label = preview_path.as_deref().unwrap_or("<none>");
 
         let request_id = {
-            let mut manager = Self::lock(&handle)?;
+            let mut manager = match Self::lock(&handle) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
             let Some(renderer) = manager.renderer.as_mut() else {
                 return Err("Renderer not initialized".to_string());
             };
@@ -122,7 +125,10 @@ impl RendererManager {
         request_id: u64,
     ) -> Result<(), String> {
         let should_start = {
-            let manager = Self::lock(&handle)?;
+            let manager = match Self::lock(&handle) {
+                Ok(value) => value,
+                Err(error) => return Err(std::convert::From::from(error)),
+            };
             let Some(renderer) = manager.renderer.as_ref() else {
                 return Err("Renderer not initialized".to_string());
             };

@@ -100,20 +100,31 @@ impl CacheManager {
     ) -> Result<PathBuf, String> {
         let path = Path::new(original_path);
 
-        let metadata = fs::metadata(path)
-            .map_err(|error| format!("Failed to get metadata for {}: {}", original_path, error))?;
+        let metadata = match fs::metadata(path)
+            .map_err(|error| format!("Failed to get metadata for {}: {}", original_path, error))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        let modification_time = metadata.modified().map_err(|error| {
+        let modification_time = match metadata.modified().map_err(|error| {
             format!(
                 "File system doesn't support modification time for {}: {}",
                 original_path, error
             )
-        })?;
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        };
 
-        let modification_time_secs = modification_time
+        let modification_time_secs = match modification_time
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|error| format!("System time is before UNIX EPOCH: {}", error))?
-            .as_secs();
+            .map_err(|error| format!("System time is before UNIX EPOCH: {}", error))
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
+        .as_secs();
 
         let cache_dir = self.base_cache_path.join(cache_type.sub_directory());
 
@@ -162,7 +173,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        tauri::async_runtime::spawn_blocking(move || {
+        match tauri::async_runtime::spawn_blocking(move || {
             if !path.exists() {
                 return Ok(0);
             }
@@ -188,7 +199,11 @@ impl CacheManager {
             Ok(total_size)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     }
 
     pub async fn clear_cache(&self, cache_type: CacheType) -> Result<(), String> {
@@ -197,7 +212,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        tauri::async_runtime::spawn_blocking(move || {
+        match tauri::async_runtime::spawn_blocking(move || {
             if !path_to_clear.exists() {
                 return Ok(());
             }
@@ -213,6 +228,10 @@ impl CacheManager {
             Ok(())
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+        {
+            Ok(value) => value,
+            Err(error) => return Err(std::convert::From::from(error)),
+        }
     }
 }

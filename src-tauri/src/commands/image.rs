@@ -14,7 +14,10 @@ use crate::core::image::{
 pub async fn get_thumbnail(path: String, app_handle: tauri::AppHandle) -> Result<String, String> {
     let cache_manager = app_handle.state::<CacheManager>();
 
-    let thumbnail = get_or_create_thumbnail(&cache_manager, &path).await?;
+    let thumbnail = match get_or_create_thumbnail(&cache_manager, &path).await {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(thumbnail.path.to_string_lossy().into_owned())
 }
@@ -36,7 +39,10 @@ pub async fn prepare_preview(
         path: cached,
         width,
         height,
-    } = get_or_create_preview(&cache_manager, &path).await?;
+    } = match get_or_create_preview(&cache_manager, &path).await {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
     Ok(PreviewResponse {
         path: cached.to_string_lossy().into_owned(),
@@ -51,13 +57,25 @@ pub async fn get_histogram(
     app_handle: tauri::AppHandle,
 ) -> Result<Histogram, String> {
     let cache_manager = app_handle.state::<CacheManager>();
-    let PreviewInfo { path: cached, .. } = get_or_create_preview(&cache_manager, &path).await?;
+    let PreviewInfo { path: cached, .. } = match get_or_create_preview(&cache_manager, &path).await
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    let image = ImageReader::open(&cached)
-        .map_err(|error| format!("Failed to open preview: {}", error))?
-        .decode()
-        .map_err(|error| format!("Failed to decode preview: {}", error))?
-        .to_rgba8();
+    let image = match match ImageReader::open(&cached)
+        .map_err(|error| format!("Failed to open preview: {}", error))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    }
+    .decode()
+    .map_err(|error| format!("Failed to decode preview: {}", error))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    }
+    .to_rgba8();
 
     Ok(compute_histogram(&image))
 }
@@ -137,17 +155,29 @@ fn get_cache_path_direct(
 
     let path = std::path::Path::new(original_path);
 
-    let metadata =
-        std::fs::metadata(path).map_err(|error| format!("Failed to get metadata: {}", error))?;
+    let metadata = match std::fs::metadata(path)
+        .map_err(|error| format!("Failed to get metadata: {}", error))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    let modification_time = metadata
+    let modification_time = match metadata
         .modified()
-        .map_err(|error| format!("File system doesn't support modification time: {}", error))?;
+        .map_err(|error| format!("File system doesn't support modification time: {}", error))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    };
 
-    let modification_time_secs = modification_time
+    let modification_time_secs = match modification_time
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|error| format!("System time error: {}", error))?
-        .as_secs();
+        .map_err(|error| format!("System time error: {}", error))
+    {
+        Ok(value) => value,
+        Err(error) => return Err(std::convert::From::from(error)),
+    }
+    .as_secs();
 
     let mut hasher = blake3::Hasher::new();
 
