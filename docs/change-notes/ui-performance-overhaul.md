@@ -79,6 +79,8 @@ The runner requires `--save` to commit a selection. The MCP server uses an expli
 
 Tests ran on an Apple M1 Max with 32 GB of memory, macOS 27.0.1, Node 22.23.1 and Rust 1.95.0. The desktop used a debug Rust build with the production frontend embedded. The Mac bundle used a separate app identifier and a local ad hoc signature. This verifies a review build. Distribution signing and notarization remain separate.
 
+The HTML entry point uses the local application bundle. The previous remote React profiler tag was removed. Tailwind scans the application source and HTML entry point. Changing a review note had been enough to change the generated CSS. The new build excluded seven unused selectors, and the application JavaScript matched after normalizing generated chunk names.
+
 Run from the checkout after `npm ci` and, on macOS, `./scripts/compile-macos-icon.sh`. The browser checks require Chrome or a `CHROME` executable path.
 
 | Check | Result |
@@ -146,5 +148,6 @@ Commit | Area | Change
 [6c2ceb1](https://github.com/OODemi52/extents/commit/6c2ceb1d771c36d4dde923a42056e3109e04c867) | Tool discovery | Make the reset behavior of omitted white balance explicit.
 [6c46034](https://github.com/OODemi52/extents/commit/6c46034d8295cb4a5e83c9db0cd37d305e71f18e) | Interrupted grid transitions | Account for scrolling and wrapping before continuing a tile animation.
 [ede34fb](https://github.com/OODemi52/extents/commit/ede34fbb048304be32957ead8466ace1626879b4) | Distribution materials | Include the application and Inter license texts alongside existing notices.
+[33b45ce](https://github.com/OODemi52/extents/commit/33b45ce046b6ded26f9bc19c07874a08bc148b5e) | Frontend packaging | Remove the remote profiling tag and keep documentation out of the generated styles.
 
 </details>
