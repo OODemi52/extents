@@ -669,6 +669,113 @@ await withEditor(async (page) => {
     "PASS a rapid A → B → A discards the old zoom even in one render",
   );
 
+  const live = () =>
+    page.evaluate(() => window.ui.transform.getState().readVisible());
+  const holdPan = async () => {
+    await preview.press("Space");
+    await page.clock.runFor(240);
+    await verify(3);
+    // Align the next zoom with the simulated 16 ms frame boundary.
+    const now = await page.evaluate(() => performance.now());
+    await page.clock.runFor(16 - (Math.floor(now) % 16));
+    await page.mouse.move(630, 350);
+    await page.mouse.down();
+    await page.mouse.move(658, 350);
+    near((await live()).offsetX * 700, 42);
+  };
+  const heldFit = async () => {
+    await holdPan();
+    await step();
+    await page.mouse.move(672, 350);
+  };
+  // The old pointer is still down on both sides of the 190 ms transition.
+  for (const releaseMs of [176, 192, 224]) {
+    await heldFit();
+    await page.clock.runFor(releaseMs - 48);
+    assert.equal((await live()).scale === 0.97, releaseMs >= 190);
+    await page.mouse.up();
+    await page.clock.runFor(300 - releaseMs);
+    await page.clock.resume();
+    await resize(1524);
+    await waitForWidth(944);
+    near(await visibleWidth(), 912.576);
+    await verify(0.97);
+    assert.equal(
+      await page.evaluate(() => window.ui.transform.getState().mode),
+      "fit",
+    );
+    await resize(1280);
+    await waitForWidth(700);
+    await pause();
+  }
+  console.log("PASS Fit supersedes a held pan released at 176, 192 or 224 ms");
+
+  const resetFit = async () => {
+    await preview.press("Control+0");
+    await page.clock.runFor(240);
+    await verify(0.97);
+  };
+  await heldFit();
+  await page.mouse.up();
+  const atPress = await live();
+  await page.mouse.down();
+  await page.mouse.move(640, 350);
+  await page.mouse.up();
+  await page.clock.runFor(240);
+  const fresh = await lastTransform();
+  near(fresh.scale, atPress.scale);
+  near((fresh.offsetX - atPress.offsetX) * 700, -48);
+  assert.deepEqual(fresh.manualSize, [700, 588]);
+  console.log("PASS a fresh drag takes over from the visible Fit frame");
+
+  await resetFit();
+  await heldFit();
+  const moving = await live();
+  await preview.dispatchEvent("wheel", {
+    ctrlKey: true,
+    clientX: 630,
+    clientY: 350,
+    deltaY: -1,
+  });
+  await page.mouse.move(688, 350);
+  await page.mouse.up();
+  await page.clock.runFor(240);
+  const wheel = await lastTransform();
+  near(wheel.scale, moving.scale * 1.1);
+  near(wheel.offsetX, moving.offsetX * 1.1);
+  assert.deepEqual(wheel.manualSize, [700, 588]);
+  console.log("PASS a wheel interrupts Fit without reviving the held pan");
+
+  await resetFit();
+  await holdPan();
+  // A wheel can also take the pointer directly from a drag.
+  await preview.dispatchEvent("wheel", { deltaX: 12 });
+  await page.mouse.move(672, 350);
+  await page.mouse.up();
+  await page.clock.runFor(240);
+  near((await lastTransform()).offsetX * 700, 42 - 18);
+  console.log("PASS the old pointer cannot resume after wheel input");
+
+  await resetFit();
+  await heldFit();
+  assert.equal(
+    await page.evaluate(() =>
+      document.body.classList.contains("cursor-grabbing"),
+    ),
+    false,
+  );
+  await button("Pick a neutral color").evaluate((el) => el.click());
+  await page.clock.runFor(240);
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.viewport.pick), undefined);
+  await page.keyboard.press("Escape");
+  await page.clock.runFor(240);
+  await verify(0.97);
+  assert.equal(await page.evaluate(() => window.ui.state().owner), "A.png");
+  console.log(
+    "PASS arming the picker during a held Fit ignores the old release",
+  );
+
   await preview.press("Space");
   await page.clock.runFor(240);
   await verify(3);

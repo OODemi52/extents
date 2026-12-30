@@ -109,13 +109,14 @@ export function useInteractionHandlers(
   const enabledRef = useRef(enabled);
   const imagePathRef = useRef(imagePath);
   const modeRef = useRef(mode);
-  const isDraggingRef = useRef(false);
   const isHoveringRef = useRef(false);
   const interactionDirtyRef = useRef(false);
-  const hasDraggedRef = useRef(false);
-  const activePointerIdRef = useRef<number | null>(null);
-  const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
-  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    dragged: boolean;
+  } | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
   const animationRef = useRef<{
     frame: number;
@@ -208,19 +209,55 @@ export function useInteractionHandlers(
     [getTransform, setCursor],
   );
 
+  const resetPointerInteraction = useCallback(() => {
+    const pointer = pointerRef.current;
+
+    if (!pointer) return;
+    pointerRef.current = null;
+    setGlobalCursor(false);
+
+    const viewer = viewportRef.current;
+
+    if (!viewer?.hasPointerCapture?.(pointer.id)) return;
+
+    try {
+      viewer.releasePointerCapture(pointer.id);
+    } catch (error) {
+      console.warn(
+        "[useInteractionHandlers] releasePointerCapture failed:",
+        error,
+      );
+    }
+  }, [setGlobalCursor, viewportRef]);
+
+  // New input takes over from the visible transform. Release the old pointer
+  // with its pending work so later motion or release cannot revive that pan.
+  const endInteraction = useCallback(
+    (action: "cancel" | "settle") => {
+      resetPointerInteraction();
+      cancelTransformAnimation(action === "settle");
+      if (action === "settle") commitPendingTransform();
+      else cancelPendingTransform();
+    },
+    [
+      resetPointerInteraction,
+      cancelTransformAnimation,
+      commitPendingTransform,
+      cancelPendingTransform,
+    ],
+  );
+
   const animateTransform = useCallback(
     (
       target: ImageTransform,
       targetMode: ImageTransformMode,
       options: TransformAnimationOptions = {},
     ) => {
-      clearWheelCommitTimer();
-      cancelTransformAnimation();
+      endInteraction("cancel");
       setTransformMode(targetMode);
 
       const from = getTransform();
 
-      interactionDirtyRef.current = false;
       const finish = () => {
         updateTransform({ ...target, manualSize: from.manualSize }, targetMode);
         commitTransform(targetMode);
@@ -264,8 +301,7 @@ export function useInteractionHandlers(
       animationRef.current = animation;
     },
     [
-      cancelTransformAnimation,
-      clearWheelCommitTimer,
+      endInteraction,
       commitTransform,
       getTransform,
       setIdleCursor,
@@ -273,29 +309,6 @@ export function useInteractionHandlers(
       updateTransform,
     ],
   );
-
-  const resetPointerInteraction = useCallback(() => {
-    const pointerId = activePointerIdRef.current;
-    const viewer = viewportRef.current;
-
-    isDraggingRef.current = false;
-    hasDraggedRef.current = false;
-    activePointerIdRef.current = null;
-    pointerStartRef.current = null;
-    lastPointerRef.current = null;
-    setGlobalCursor(false);
-
-    if (pointerId === null || !viewer?.hasPointerCapture?.(pointerId)) return;
-
-    try {
-      viewer.releasePointerCapture(pointerId);
-    } catch (error) {
-      console.warn(
-        "[useInteractionHandlers] releasePointerCapture failed:",
-        error,
-      );
-    }
-  }, [setGlobalCursor, viewportRef]);
 
   const toggleClickZoom = useCallback(
     (clientX: number, clientY: number) => {
@@ -350,7 +363,7 @@ export function useInteractionHandlers(
       if (!viewer) return;
 
       wheelEvent.preventDefault();
-      cancelTransformAnimation();
+      endInteraction("cancel");
       setTransformMode("manual");
 
       const current = getTransform();
@@ -399,13 +412,11 @@ export function useInteractionHandlers(
 
       applyLiveTransform(next);
       scheduleWheelCommit();
-      if (!isDraggingRef.current) {
-        setIdleCursor(next);
-      }
+      setIdleCursor(next);
     },
     [
       applyLiveTransform,
-      cancelTransformAnimation,
+      endInteraction,
       getTransform,
       scheduleWheelCommit,
       setIdleCursor,
@@ -423,7 +434,7 @@ export function useInteractionHandlers(
       ) {
         return;
       }
-      if (pointerDownEvent.button !== 0) return;
+      if (pointerDownEvent.button !== 0 || pointerRef.current) return;
 
       const viewer = viewportRef.current;
 
@@ -433,19 +444,14 @@ export function useInteractionHandlers(
       viewer.focus({ preventScroll: true });
       clearWheelCommitTimer();
 
-      isDraggingRef.current = true;
-      hasDraggedRef.current = false;
-      activePointerIdRef.current = pointerDownEvent.pointerId;
+      pointerRef.current = {
+        id: pointerDownEvent.pointerId,
+        x: pointerDownEvent.clientX,
+        y: pointerDownEvent.clientY,
+        dragged: false,
+      };
       setGlobalCursor(true);
       setCursor("grabbing");
-      lastPointerRef.current = {
-        x: pointerDownEvent.clientX,
-        y: pointerDownEvent.clientY,
-      };
-      pointerStartRef.current = {
-        x: pointerDownEvent.clientX,
-        y: pointerDownEvent.clientY,
-      };
       try {
         viewer.setPointerCapture?.(pointerDownEvent.pointerId);
       } catch (error) {
@@ -460,39 +466,31 @@ export function useInteractionHandlers(
 
   const handlePointerMove = useCallback(
     (pointerMoveEvent: PointerEvent) => {
-      if (!enabledRef.current || !isDraggingRef.current) return;
-
+      const pointer = pointerRef.current;
       const viewer = viewportRef.current;
-      const lastPointer = lastPointerRef.current;
-      const pointerStart = pointerStartRef.current;
 
-      if (!viewer || !lastPointer || !pointerStart) return;
+      if (!enabledRef.current || !viewer) return;
+      if (!pointer || pointer.id !== pointerMoveEvent.pointerId) return;
 
       pointerMoveEvent.preventDefault();
+      const deltaX = pointerMoveEvent.clientX - pointer.x;
+      const deltaY = pointerMoveEvent.clientY - pointer.y;
 
-      if (!hasDraggedRef.current) {
-        const distanceX = pointerMoveEvent.clientX - pointerStart.x;
-        const distanceY = pointerMoveEvent.clientY - pointerStart.y;
-
+      if (!pointer.dragged) {
         if (
-          distanceX * distanceX + distanceY * distanceY <
+          deltaX * deltaX + deltaY * deltaY <
           CLICK_MOVEMENT_THRESHOLD_PX * CLICK_MOVEMENT_THRESHOLD_PX
         ) {
           return;
         }
 
         cancelTransformAnimation();
-        hasDraggedRef.current = true;
+        pointer.dragged = true;
         setTransformMode("manual");
       }
 
-      const deltaX = pointerMoveEvent.clientX - lastPointer.x;
-      const deltaY = pointerMoveEvent.clientY - lastPointer.y;
-
-      lastPointerRef.current = {
-        x: pointerMoveEvent.clientX,
-        y: pointerMoveEvent.clientY,
-      };
+      pointer.x = pointerMoveEvent.clientX;
+      pointer.y = pointerMoveEvent.clientY;
 
       const current = getTransform();
 
@@ -515,17 +513,13 @@ export function useInteractionHandlers(
 
   const handlePointerUp = useCallback(
     (pointerUpEvent: PointerEvent) => {
-      if (!isDraggingRef.current) return;
+      const pointer = pointerRef.current;
 
-      const hasDragged = hasDraggedRef.current;
-
-      if (hasDragged) {
-        commitPendingTransform();
-      }
-
+      if (!pointer || pointer.id !== pointerUpEvent.pointerId) return;
       resetPointerInteraction();
 
-      if (hasDragged) {
+      if (pointer.dragged) {
+        commitPendingTransform();
         setCursor(isHoveringRef.current ? getIdleCursor(getTransform()) : "");
       } else {
         toggleClickZoom(pointerUpEvent.clientX, pointerUpEvent.clientY);
@@ -540,28 +534,28 @@ export function useInteractionHandlers(
     ],
   );
 
-  const handlePointerCancel = useCallback(() => {
-    if (!isDraggingRef.current) return;
+  const handlePointerCancel = useCallback(
+    (event: PointerEvent) => {
+      const pointer = pointerRef.current;
 
-    commitPendingTransform();
-    resetPointerInteraction();
-    setCursor(isHoveringRef.current ? getIdleCursor(getTransform()) : "");
-  }, [
-    commitPendingTransform,
-    getTransform,
-    resetPointerInteraction,
-    setCursor,
-  ]);
+      if (!pointer || pointer.id !== event.pointerId) return;
+
+      commitPendingTransform();
+      resetPointerInteraction();
+      setCursor(isHoveringRef.current ? getIdleCursor(getTransform()) : "");
+    },
+    [commitPendingTransform, getTransform, resetPointerInteraction, setCursor],
+  );
 
   const handlePointerEnter = useCallback(() => {
     isHoveringRef.current = true;
-    if (isDraggingRef.current) return;
+    if (pointerRef.current) return;
     setIdleCursor();
   }, [setIdleCursor]);
 
   const handlePointerLeave = useCallback(() => {
     isHoveringRef.current = false;
-    if (isDraggingRef.current) return;
+    if (pointerRef.current) return;
     setCursor("");
   }, [setCursor]);
 
@@ -627,13 +621,11 @@ export function useInteractionHandlers(
       if (
         !animationRef.current &&
         !interactionDirtyRef.current &&
-        !isDraggingRef.current
+        !pointerRef.current
       )
         return;
 
-      cancelTransformAnimation();
-      cancelPendingTransform();
-      resetPointerInteraction();
+      endInteraction("cancel");
       updateTransform(FIT_IMAGE_TRANSFORM, "fit");
     });
 
@@ -642,22 +634,9 @@ export function useInteractionHandlers(
     // A different selection owns its own Fit and must not receive this view.
     return () => {
       unsubscribe();
-      const samePhoto = isSelected(imagePath);
-
-      cancelTransformAnimation(samePhoto);
-      if (samePhoto) commitPendingTransform();
-      else cancelPendingTransform();
-      resetPointerInteraction();
+      endInteraction(isSelected(imagePath) ? "settle" : "cancel");
     };
-  }, [
-    cancelPendingTransform,
-    cancelTransformAnimation,
-    commitPendingTransform,
-    enabled,
-    imagePath,
-    resetPointerInteraction,
-    updateTransform,
-  ]);
+  }, [enabled, endInteraction, imagePath, updateTransform]);
 
   useEffect(() => {
     if (!enabled) {
