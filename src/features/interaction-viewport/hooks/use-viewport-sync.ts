@@ -168,7 +168,8 @@ export function useViewportSync(
   const [isViewportReady, setIsViewportReady] = useState(false);
 
   isActiveRef.current = isActive;
-  dimensionsRef.current = image;
+  // A departing view can still settle its last gesture during effect cleanup.
+  if (isActive) dimensionsRef.current = image;
   imagePathRef.current = imagePath;
   showingImageRef.current = showingImage;
 
@@ -249,17 +250,15 @@ export function useViewportSync(
     (transform: ImageTransform, transformMode: ImageTransformMode) => {
       const viewport = lastMeasuredViewportRef.current;
 
-      if (transformMode === "manual" && viewport) {
-        // Only user input replaces the reference size. Layout and texture
-        // changes always present the original gesture, including pending loads.
-        const size = transform.manualSize ?? viewportSize(viewport);
+      // On return from Grid the gesture can measure Detail before the
+      // first presentation. Only fall back to a queued size if needed.
+      const size = transform.manualSize ?? (viewport && viewportSize(viewport));
 
-        stageTransform(
-          visibleTransform(transform, size, dimensionsRef.current),
-        );
-      } else {
-        stageTransform({ ...transform, manualSize: undefined });
-      }
+      stageTransform(
+        transformMode === "manual" && size
+          ? visibleTransform(transform, size, dimensionsRef.current)
+          : { ...transform, manualSize: undefined },
+      );
     },
     [stageTransform],
   );

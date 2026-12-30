@@ -11,6 +11,10 @@ await withEditor(async (page) => {
     const log = [];
     const state = (window.viewport = { log });
     bridge.invoke = async (cmd, args) => {
+      if (cmd === "pick_white_balance") {
+        state.pick = args;
+        return { mode: "custom", kelvin: 6180, tint: 4 };
+      }
       if (cmd === "prepare_preview")
         return { path: args.path, width: 960, height: 640 };
       const result = await invoke(cmd, args);
@@ -483,4 +487,213 @@ await withEditor(async (page) => {
     false,
   );
   console.log("PASS an uncommitted wheel gesture belongs only to its photo");
+
+  // G and D invoke these layout actions in the native menu. Run the real
+  // animation with a controlled 48 ms interruption, even on a slow machine.
+  await button("Adjustments").click();
+  await resize(1280);
+  await preview.press("Space");
+  await frames();
+  await verify(3);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await frames();
+  // Keep performance.now monotonic for the shell's existing panel animations.
+  const [origin, elapsed] = await page.evaluate(() => [
+    performance.timeOrigin,
+    performance.now(),
+  ]);
+  await page.clock.install({ time: new Date(origin) });
+  await page.clock.fastForward(Math.ceil(elapsed));
+  const pause = async () =>
+    page.clock.pauseAt(
+      new Date((await page.evaluate(() => Date.now())) + 1000),
+    );
+  const step = async () => {
+    await preview.press("Space");
+    await page.clock.runFor(48);
+    const scale = await page.evaluate(
+      () => window.ui.transform.getState().readVisible().scale,
+    );
+    assert.ok(scale > 0.97 && scale < 3, "expected a live zoom frame");
+  };
+  const showGrid = async () => {
+    await page.evaluate(() =>
+      window.ui.layout.getState().setActiveLayout("grid"),
+    );
+    await grid.waitFor();
+    await page.evaluate(() => (window.viewport.log.length = 0));
+  };
+  const waitForWidth = async (width) => {
+    await page.waitForFunction(
+      (value) =>
+        window.viewport.log.findLast(
+          (v) => v.cmd === "resume_renderer_presentation",
+        )?.width === value,
+      width,
+    );
+  };
+  const firstResume = async () => {
+    await waitForWidth(700);
+    return page.evaluate(() =>
+      window.viewport.log.find((v) => v.cmd === "resume_renderer_presentation"),
+    );
+  };
+  const visibleWidth = async () => {
+    const {
+      scale,
+      manualSize: [w, h],
+    } = await page.evaluate(() => window.ui.transform.getState().readVisible());
+    return Math.min(w, h * 1.6) * scale;
+  };
+  for (const scale of [0.97, 3]) {
+    await pause();
+    await step();
+    await showGrid();
+    await page.clock.runFor(240);
+    await page.clock.resume();
+    await button("Detail view").click();
+    await ready("B.png");
+    const first = await firstResume();
+    assert.deepEqual(
+      [first.path, first.width, first.height, first.scale],
+      ["B.png", 700, 588, scale],
+    );
+    assert.deepEqual(first.manualSize, scale === 3 ? [700, 588] : null);
+    const stored = await page.evaluate(() => {
+      const { mode, scale, manualSize } = window.ui.transform.getState();
+      return [mode, scale, manualSize ?? null];
+    });
+    assert.deepEqual(stored, [
+      scale === 3 ? "manual" : "fit",
+      scale,
+      first.manualSize,
+    ]);
+    await verify(scale);
+    await resize(1524);
+    await waitForWidth(944);
+    await verify(scale);
+    near(await visibleWidth(), scale === 3 ? 2100 : 912.576);
+    await resize(1280);
+    await waitForWidth(700);
+  }
+  console.log(
+    "PASS normal-motion Grid interruption restores the target in both directions",
+  );
+
+  await drag(48, 12);
+  await page.mouse.up();
+  await frames();
+  const panned = await lastTransform();
+  near(panned.offsetX * 700, 72);
+  await showGrid();
+  await button("Detail view").click();
+  await ready("B.png");
+  const returnedPan = await firstResume();
+  for (const key of ["scale", "offsetX", "offsetY", "manualSize"])
+    assert.deepEqual(returnedPan[key], panned[key]);
+  console.log("PASS Grid preserves a deliberate pan at fixed zoom");
+
+  await showGrid();
+  // Deliver input on the first visible Detail layout, before its queued
+  // presentation. Hold the receipt until after the next resize.
+  await page.evaluate(() => {
+    const el = document.querySelector('[aria-label="Photo preview"]');
+    const observer = new ResizeObserver(() => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width !== 700 || rect.height !== 588) return;
+      observer.disconnect();
+      window.viewport.beforeWheel = window.viewport.log.map((v) => v.cmd);
+      window.viewport.hold = true;
+      el.dispatchEvent(
+        new WheelEvent("wheel", {
+          ctrlKey: true,
+          deltaY: -1,
+          clientX: rect.x + 350,
+          clientY: rect.y + 294,
+        }),
+      );
+    });
+    observer.observe(el);
+    window.ui.layout.getState().setActiveLayout("detail");
+  });
+  await page.waitForFunction(
+    () => window.viewport.release && window.viewport.beforeWheel,
+  );
+  assert.deepEqual(await page.evaluate(() => window.viewport.beforeWheel), []);
+  const firstWheel = await firstResume();
+  assert.deepEqual(firstWheel.manualSize, [700, 588]);
+  near(firstWheel.scale, 3.3);
+  near(firstWheel.offsetX, panned.offsetX * 1.1);
+  await resize(1524);
+  await release();
+  await page.waitForFunction(() => window.ui.transform.getState().scale > 3);
+  await waitForWidth(944);
+  const wideWheel = await lastTransform();
+  assert.deepEqual([wideWheel.width, wideWheel.height], [944, 588]);
+  assert.deepEqual(wideWheel.manualSize, [700, 588]);
+  near(wideWheel.scale * 700, 2310);
+  near(await visibleWidth(), 2310);
+  console.log(
+    "PASS early wheel after Grid keeps its measured size across a delayed resume",
+  );
+
+  await resize(1280);
+  await waitForWidth(700);
+  await pause();
+  await step();
+  await step();
+  await page.evaluate(() => {
+    window.viewport.log.length = 0;
+    window.ui.select(0);
+  });
+  await page.clock.runFor(250);
+  await page.clock.resume();
+  await ready("A.png");
+  await verify(0.97);
+  const selectedA = await firstResume();
+  assert.deepEqual(
+    [selectedA.path, selectedA.scale, selectedA.manualSize],
+    ["A.png", 0.97, null],
+  );
+  console.log("PASS a reversed zoom cannot commit to a different photo");
+
+  await pause();
+  await step();
+  await page.evaluate(() => {
+    window.ui.select(1);
+    window.ui.select(0);
+  });
+  await page.clock.runFor(240);
+  await verify(0.97);
+  console.log(
+    "PASS a rapid A → B → A discards the old zoom even in one render",
+  );
+
+  await preview.press("Space");
+  await page.clock.runFor(240);
+  await verify(3);
+  await step();
+  await button("Pick a neutral color").evaluate((el) => el.click());
+  await page.clock.runFor(240);
+  await page.clock.resume();
+  await frames();
+  await verify(0.97);
+  assert.equal(
+    await page.evaluate(() => window.ui.transform.getState().scale),
+    0.97,
+  );
+  await preview.click({ position: { x: 350, y: 294 } });
+  await page.waitForFunction(
+    () =>
+      window.ui.edits.getState().sidecar.recipe.white_balance?.kelvin === 6180,
+  );
+  assert.deepEqual(await page.evaluate(() => window.viewport.pick), {
+    path: "A.png",
+    x: 630,
+    y: 350,
+  });
+  assert.equal(await page.evaluate(() => window.ui.state().owner), "A.png");
+  console.log(
+    "PASS arming the picker during Fit settles the target and picks the same photo",
+  );
 });

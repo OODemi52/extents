@@ -9,6 +9,10 @@ import { useCallback, useEffect, useRef } from "react";
 import { CLICK_ZOOM_SCALE, FIT_SCALE, isFitScale } from "../constants";
 import { nextZoomScale } from "../manual-transform";
 
+import { isSelected, selectedPhoto } from "@/features/sidecar/selection";
+import { useImageStore } from "@/store/image-store";
+import { FIT_IMAGE_TRANSFORM } from "@/types/image-transform";
+
 const PAN_SPEED = 1.5;
 const WHEEL_COMMIT_DELAY_MS = 120;
 const CLICK_MOVEMENT_THRESHOLD_PX = 4;
@@ -113,7 +117,10 @@ export function useInteractionHandlers(
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
-  const transformAnimationFrameRef = useRef<number | null>(null);
+  const animationRef = useRef<{
+    frame: number;
+    finish: () => void;
+  } | null>(null);
   const reducedMotionRef = useRef(false);
 
   enabledRef.current = enabled;
@@ -133,7 +140,7 @@ export function useInteractionHandlers(
     if (!interactionDirtyRef.current) return;
 
     interactionDirtyRef.current = false;
-    commitTransform(modeRef.current);
+    commitTransform("manual");
   }, [clearWheelCommitTimer, commitTransform]);
 
   const cancelPendingTransform = useCallback(() => {
@@ -159,11 +166,13 @@ export function useInteractionHandlers(
     [setMode],
   );
 
-  const cancelTransformAnimation = useCallback(() => {
-    if (transformAnimationFrameRef.current === null) return;
+  const cancelTransformAnimation = useCallback((settle = false) => {
+    const animation = animationRef.current;
 
-    window.cancelAnimationFrame(transformAnimationFrameRef.current);
-    transformAnimationFrameRef.current = null;
+    if (!animation) return;
+    window.cancelAnimationFrame(animation.frame);
+    animationRef.current = null;
+    if (settle) animation.finish();
   }, []);
 
   const scheduleWheelCommit = useCallback(() => {
@@ -211,19 +220,15 @@ export function useInteractionHandlers(
 
       const from = getTransform();
 
-      if (transformsMatch(from, target)) {
-        interactionDirtyRef.current = false;
-        updateTransform(target, targetMode);
+      interactionDirtyRef.current = false;
+      const finish = () => {
+        updateTransform({ ...target, manualSize: from.manualSize }, targetMode);
         commitTransform(targetMode);
         setIdleCursor(target);
+      };
 
-        return;
-      }
-
-      if (reducedMotionRef.current) {
-        applyLiveTransform({ ...target, manualSize: from.manualSize });
-        commitPendingTransform();
-        setIdleCursor(target);
+      if (transformsMatch(from, target) || reducedMotionRef.current) {
+        finish();
 
         return;
       }
@@ -235,6 +240,13 @@ export function useInteractionHandlers(
           1,
           Math.max(0, (timestamp - startedAt) / DISCRETE_ZOOM_DURATION_MS),
         );
+
+        if (linearProgress >= 1) {
+          animationRef.current = null;
+          finish();
+
+          return;
+        }
         const next = interpolateTransform(
           from,
           target,
@@ -242,29 +254,18 @@ export function useInteractionHandlers(
           options.anchor,
         );
 
-        applyLiveTransform({ ...next, manualSize: from.manualSize });
-
-        if (linearProgress < 1) {
-          transformAnimationFrameRef.current =
-            window.requestAnimationFrame(tick);
-
-          return;
-        }
-
-        transformAnimationFrameRef.current = null;
-        applyLiveTransform({ ...target, manualSize: from.manualSize });
-        commitPendingTransform();
-        setIdleCursor(target);
+        updateTransform({ ...next, manualSize: from.manualSize }, targetMode);
+        animation.frame = window.requestAnimationFrame(tick);
       };
 
       setIdleCursor(target);
-      transformAnimationFrameRef.current = window.requestAnimationFrame(tick);
+      const animation = { frame: window.requestAnimationFrame(tick), finish };
+
+      animationRef.current = animation;
     },
     [
-      applyLiveTransform,
       cancelTransformAnimation,
       clearWheelCommitTimer,
-      commitPendingTransform,
       commitTransform,
       getTransform,
       setIdleCursor,
@@ -431,7 +432,6 @@ export function useInteractionHandlers(
       pointerDownEvent.preventDefault();
       viewer.focus({ preventScroll: true });
       clearWheelCommitTimer();
-      cancelTransformAnimation();
 
       isDraggingRef.current = true;
       hasDraggedRef.current = false;
@@ -455,13 +455,7 @@ export function useInteractionHandlers(
         );
       }
     },
-    [
-      cancelTransformAnimation,
-      clearWheelCommitTimer,
-      setCursor,
-      setGlobalCursor,
-      viewportRef,
-    ],
+    [clearWheelCommitTimer, setCursor, setGlobalCursor, viewportRef],
   );
 
   const handlePointerMove = useCallback(
@@ -487,6 +481,7 @@ export function useInteractionHandlers(
           return;
         }
 
+        cancelTransformAnimation();
         hasDraggedRef.current = true;
         setTransformMode("manual");
       }
@@ -509,7 +504,13 @@ export function useInteractionHandlers(
           current.offsetY - (deltaY * PAN_SPEED) / (viewer.clientHeight || 1),
       });
     },
-    [applyLiveTransform, getTransform, setTransformMode, viewportRef],
+    [
+      applyLiveTransform,
+      cancelTransformAnimation,
+      getTransform,
+      setTransformMode,
+      viewportRef,
+    ],
   );
 
   const handlePointerUp = useCallback(
@@ -597,21 +598,10 @@ export function useInteractionHandlers(
       viewer.removeEventListener("pointercancel", handlePointerCancel);
       viewer.removeEventListener("pointerenter", handlePointerEnter);
       viewer.removeEventListener("pointerleave", handlePointerLeave);
-      cancelTransformAnimation();
-
-      if (enabledRef.current && imagePathRef.current) {
-        commitPendingTransform();
-      } else {
-        cancelPendingTransform();
-      }
-
       resetPointerInteraction();
       viewer.style.removeProperty("cursor");
     };
   }, [
-    cancelPendingTransform,
-    cancelTransformAnimation,
-    commitPendingTransform,
     handlePointerDown,
     handlePointerCancel,
     handlePointerEnter,
@@ -623,29 +613,42 @@ export function useInteractionHandlers(
     viewportRef,
   ]);
 
-  const previousInteractionRef = useRef({ enabled, imagePath });
-
   useEffect(() => {
-    const previous = previousInteractionRef.current;
-    const imageChanged = previous.imagePath !== imagePath;
+    if (!imagePath) return;
 
-    if (imageChanged) {
+    // React can batch A → B → A into a single render. Invalidate the live
+    // frame as soon as the selection changes, just like the stored transform.
+    const unsubscribe = useImageStore.subscribe((current, previous) => {
+      if (
+        selectedPhoto(previous) !== imagePath ||
+        selectedPhoto(current) === imagePath
+      )
+        return;
+      if (
+        !animationRef.current &&
+        !interactionDirtyRef.current &&
+        !isDraggingRef.current
+      )
+        return;
+
       cancelTransformAnimation();
       cancelPendingTransform();
       resetPointerInteraction();
-    } else if (previous.enabled && !enabled) {
-      cancelTransformAnimation();
-      commitPendingTransform();
+      updateTransform(FIT_IMAGE_TRANSFORM, "fit");
+    });
+
+    // Grid and the picker take input away from the same photo. Finish the
+    // requested zoom there, never a tween or the previous gesture's scale.
+    // A different selection owns its own Fit and must not receive this view.
+    return () => {
+      unsubscribe();
+      const samePhoto = isSelected(imagePath);
+
+      cancelTransformAnimation(samePhoto);
+      if (samePhoto) commitPendingTransform();
+      else cancelPendingTransform();
       resetPointerInteraction();
-    }
-
-    if (!enabled) {
-      setCursor("");
-    } else if (isHoveringRef.current) {
-      setIdleCursor();
-    }
-
-    previousInteractionRef.current = { enabled, imagePath };
+    };
   }, [
     cancelPendingTransform,
     cancelTransformAnimation,
@@ -653,9 +656,16 @@ export function useInteractionHandlers(
     enabled,
     imagePath,
     resetPointerInteraction,
-    setCursor,
-    setIdleCursor,
+    updateTransform,
   ]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setCursor("");
+    } else if (isHoveringRef.current) {
+      setIdleCursor();
+    }
+  }, [enabled, imagePath, setCursor, setIdleCursor]);
 
   return { animateTransform };
 }
