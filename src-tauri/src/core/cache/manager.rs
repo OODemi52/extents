@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 use tokio::sync::Semaphore;
 
@@ -38,48 +39,46 @@ pub struct CacheManager {
     raw_prefetch_limiter: Arc<Semaphore>,
 }
 
+fn cache_pool(name: &'static str, count: usize) -> ThreadPool {
+    let builder = || {
+        let pool = ThreadPoolBuilder::new().thread_name(move |i| format!("{name}-{i}"));
+        // A detached decode has no joining caller. Its dropped reply wakes the
+        // requester with a cancellation. Keep a bad decode from aborting the
+        // native editor while another photo still has unsaved changes.
+        #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+        let pool = pool.panic_handler(move |_| {
+            log::error!("A {name} worker failed");
+        });
+        pool
+    };
+    builder()
+        .num_threads(count)
+        .build()
+        .or_else(|_| builder().build())
+        .expect("Failed to build cache worker pool")
+}
+
 impl CacheManager {
+    #[cfg(feature = "desktop")]
     pub fn new(app_handle: &tauri::AppHandle) -> Self {
         let base_cache_path = app_handle
             .path()
             .app_cache_dir()
             .expect("App cache directory not found");
 
+        Self::at(base_cache_path)
+    }
+
+    pub(crate) fn at(base_cache_path: PathBuf) -> Self {
         let generated_image_pool_size = std::thread::available_parallelism()
             .map(|nonzero_value| (nonzero_value.get() * 3 / 4).max(2).min(8))
             .unwrap_or(4);
 
         let metadata_pool_size = (generated_image_pool_size / 2).max(1).min(2);
 
-        let thumbnail_pool = ThreadPoolBuilder::new()
-            .thread_name(|index| format!("thumbnail-{}", index))
-            .num_threads(generated_image_pool_size)
-            .build()
-            .unwrap_or_else(|_| {
-                ThreadPoolBuilder::new()
-                    .build()
-                    .expect("Failed to build thread pool")
-            });
-
-        let preview_pool = ThreadPoolBuilder::new()
-            .thread_name(|index| format!("preview-{}", index))
-            .num_threads(generated_image_pool_size)
-            .build()
-            .unwrap_or_else(|_| {
-                ThreadPoolBuilder::new()
-                    .build()
-                    .expect("Failed to build thread pool")
-            });
-
-        let metadata_pool = ThreadPoolBuilder::new()
-            .thread_name(|index| format!("metadata-{}", index))
-            .num_threads(metadata_pool_size)
-            .build()
-            .unwrap_or_else(|_| {
-                ThreadPoolBuilder::new()
-                    .build()
-                    .expect("Failed to build thread pool")
-            });
+        let thumbnail_pool = cache_pool("thumbnail", generated_image_pool_size);
+        let preview_pool = cache_pool("preview", generated_image_pool_size);
+        let metadata_pool = cache_pool("metadata", metadata_pool_size);
 
         Self {
             base_cache_path,
@@ -129,7 +128,14 @@ impl CacheManager {
 
         let cache_dir = self.base_cache_path.join(cache_type.sub_directory());
         fs::create_dir_all(&cache_dir).map_err(|error| error.to_string())?;
-        Ok(cache_dir.join(cache_filename(original_path, modified, metadata.len())))
+        let key = cache_key(original_path, modified, metadata.len());
+        #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+        let key = {
+            let mut key = key;
+            key.update(&file_identity(&metadata));
+            key
+        };
+        Ok(cache_dir.join(format!("{}.jpg", key.finalize().to_hex())))
     }
 
     pub fn thumbnail_pool(&self) -> Arc<ThreadPool> {
@@ -154,7 +160,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        match tauri::async_runtime::spawn_blocking(move || {
+        match crate::background::spawn_blocking(move || {
             if !path.exists() {
                 return Ok(0);
             }
@@ -193,7 +199,7 @@ impl CacheManager {
             _ => self.base_cache_path.join(cache_type.sub_directory()),
         };
 
-        match tauri::async_runtime::spawn_blocking(move || {
+        match crate::background::spawn_blocking(move || {
             if !path_to_clear.exists() {
                 return Ok(());
             }
@@ -217,7 +223,20 @@ impl CacheManager {
     }
 }
 
-fn cache_filename(path: &str, modified: Duration, byte_length: u64) -> String {
+// The native library and its disk cache must retire the same ID when a
+// replacement keeps the original length and modification time.
+#[cfg(all(feature = "appkit", not(feature = "desktop")))]
+pub(crate) fn file_identity(metadata: &fs::Metadata) -> [u8; 32] {
+    use std::os::unix::fs::MetadataExt;
+    let mut identity = [0; 32];
+    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    identity[16..24].copy_from_slice(&metadata.ctime().to_le_bytes());
+    identity[24..].copy_from_slice(&metadata.ctime_nsec().to_le_bytes());
+    identity
+}
+
+fn cache_key(path: &str, modified: Duration, byte_length: u64) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
     hasher.update(path.as_bytes());
     hasher.update(&modified.as_secs().to_le_bytes());
@@ -228,7 +247,7 @@ fn cache_filename(path: &str, modified: Duration, byte_length: u64) -> String {
     }
     hasher.update(&modified.subsec_nanos().to_le_bytes());
     hasher.update(&byte_length.to_le_bytes());
-    format!("{}.jpg", hasher.finalize().to_hex())
+    hasher
 }
 
 #[cfg(test)]
@@ -236,7 +255,26 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    fn a_failed_detached_decode_releases_its_caller_and_the_worker_can_continue() {
+        let pool = cache_pool("thumbnail", 1);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        pool.spawn(move || {
+            let _reply = tx;
+            panic!("simulated decoder failure");
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(pool.install(|| 42), 42);
+    }
+
+    #[test]
     fn derived_images_invalidate_legacy_and_same_second_cache_entries() {
+        let cache_filename = |path: &str, modified, len| {
+            format!("{}.jpg", cache_key(path, modified, len).finalize().to_hex())
+        };
         let modified = Duration::new(42, 110);
         let legacy = |path: &str| {
             let mut hash = blake3::Hasher::new();

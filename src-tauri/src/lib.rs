@@ -1,13 +1,27 @@
+#[cfg(feature = "desktop")]
+use tauri::async_runtime as background;
+#[cfg(not(feature = "desktop"))]
+use tokio::task as background;
+
+#[cfg(feature = "desktop")]
 pub mod app;
+#[cfg(all(feature = "appkit", not(feature = "desktop")))]
+mod apple;
+#[cfg(feature = "desktop")]
 pub mod commands;
 pub mod core;
 pub mod renderer;
 
+#[cfg(feature = "desktop")]
 use crate::app::{follow_window_size, show_main_window, AppState};
+#[cfg(feature = "desktop")]
 use crate::core::cache::manager::CacheManager;
+#[cfg(feature = "desktop")]
 use crate::core::db::connection::DbConnection;
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

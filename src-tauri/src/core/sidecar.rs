@@ -207,6 +207,11 @@ impl Sidecar {
         self.revision.as_ref()
     }
 
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    pub(crate) fn accept_revision(&mut self, revision: EditRevision) {
+        self.revision = Some(revision);
+    }
+
     pub fn belongs_to(&self, path: &str) -> bool {
         self.source.path_hint == path
     }
@@ -273,6 +278,14 @@ fn load_for_source(path: &str, source: String) -> Result<Sidecar, SidecarError> 
 /// Only the editor which read this exact revision can replace it. Every
 /// caller (desktop, CLI and agent) goes through the same conditional write.
 pub fn save_sidecar(path: &str, sidecar: &Sidecar) -> Result<EditRevision, SidecarError> {
+    save_for_source(path, sidecar, None)
+}
+
+fn save_for_source(
+    path: &str,
+    sidecar: &Sidecar,
+    retained: Option<&RetainedPhoto>,
+) -> Result<EditRevision, SidecarError> {
     sidecar.validate(path)?;
     let file = sidecar_path_for_image(path)?;
     if !sidecar.belongs_to(path) {
@@ -294,7 +307,7 @@ pub fn save_sidecar(path: &str, sidecar: &Sidecar) -> Result<EditRevision, Sidec
             path: file.clone(),
             reason: error.to_string(),
         })?;
-    publish(Path::new(path), &file, expected, &bytes)
+    publish(Path::new(path), &file, expected, &bytes, retained)
 }
 
 /// Returns the current UTC timestamp formatted as RFC 3339.

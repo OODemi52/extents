@@ -1,5 +1,5 @@
+use super::WindowTarget;
 use anyhow::{anyhow, Context, Result};
-use tauri::WebviewWindow;
 
 /// Shared GPU objects used by rendering and future image-processing passes.
 ///
@@ -55,20 +55,20 @@ pub struct SurfaceContext {
 
 impl SurfaceContext {
     /// Creates and configures the window surface used for presentation.
-    pub fn new(window: WebviewWindow, gpu: &GpuContext) -> Result<Self> {
-        let size = match window
-            .inner_size()
-            .context("failed to read renderer window size")
-        {
-            Ok(size) => size,
-            Err(error) => return Err(error),
+    pub fn new(window: WindowTarget, gpu: &GpuContext) -> Result<Self> {
+        #[cfg(feature = "desktop")]
+        let ([width, height], surface) = {
+            let size = window
+                .inner_size()
+                .context("failed to read renderer window size")?;
+            let surface = gpu
+                .instance
+                .create_surface(window)
+                .map_err(|error| anyhow!("failed to create renderer surface: {error}"))?;
+            ([size.width, size.height], surface)
         };
-
-        // The native surface sits behind the transparent web view.
-        let surface = match gpu.instance.create_surface(window) {
-            Ok(surface) => surface,
-            Err(error) => return Err(anyhow!("failed to create renderer surface: {error}")),
-        };
+        #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+        let ([width, height], surface) = window.into_surface(&gpu.instance)?;
 
         let surface_capabilities = surface.get_capabilities(&gpu.adapter);
 
@@ -111,8 +111,8 @@ impl SurfaceContext {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
-            width: size.width,
-            height: size.height,
+            width,
+            height,
             present_mode,
             alpha_mode,
             view_formats: vec![],

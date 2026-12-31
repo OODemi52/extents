@@ -1,19 +1,24 @@
 //! Share work on each cache file. Keep speculative work out of the foreground queue.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+#[cfg(any(feature = "desktop", test))]
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 // Cover both sides of the filmstrip and several rows of a typical grid.
 // An evicted path can always be requested by a visible tile.
+#[cfg(any(feature = "desktop", test))]
 const PREFETCH_LIMIT: usize = 96;
 
 #[derive(Default)]
 pub(crate) struct ThumbnailJobs {
     active: Mutex<HashMap<PathBuf, watch::Sender<()>>>,
+    #[cfg(any(feature = "desktop", test))]
     prefetch: Mutex<Prefetch>,
 }
 
+#[cfg(any(feature = "desktop", test))]
 #[derive(Default)]
 struct Prefetch {
     paths: VecDeque<String>,
@@ -56,6 +61,7 @@ impl ThumbnailJobs {
     }
 
     /// Return only the number of additional workers this batch needs.
+    #[cfg(any(feature = "desktop", test))]
     pub fn enqueue(&self, paths: Vec<String>, pool_size: usize) -> Result<usize, String> {
         let mut queue = self
             .prefetch
@@ -76,6 +82,7 @@ impl ThumbnailJobs {
         Ok(added)
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub fn next_prefetch(&self) -> Option<String> {
         let mut queue = self.prefetch.lock().ok()?;
         let next = queue.paths.pop_front();

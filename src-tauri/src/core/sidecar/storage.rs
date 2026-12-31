@@ -98,7 +98,10 @@ pub(super) fn publish(
     file: &Path,
     expected: &EditRevision,
     bytes: &[u8],
+    retained: Option<&super::RetainedPhoto>,
 ) -> Result<EditRevision, SidecarError> {
+    #[cfg(not(unix))]
+    let _ = retained;
     let (tmp, staged) = stage(file)?;
     let mut cleanup = StagingPath(Some(tmp.clone()));
     let write = |source| SidecarError::WriteFailed {
@@ -151,6 +154,17 @@ pub(super) fn publish(
             source: error,
         };
         let locked = photo.metadata().map_err(read)?;
+        // Staging can take long enough for even a byte-identical copy to
+        // replace the original before we open the lock. Compare that handle
+        // to the selection as well as to the file currently at this path.
+        if let Some(original) = retained {
+            if !original.matches(&locked) || source.canonicalize().map_err(read)? != source {
+                return Err(invalid(
+                    source,
+                    "photo replaced while saving. Reopen it before saving.",
+                ));
+            }
+        }
         let latest = fs::metadata(source).map_err(read)?;
         if (locked.dev(), locked.ino()) != (latest.dev(), latest.ino()) {
             return Err(invalid(
