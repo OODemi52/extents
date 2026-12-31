@@ -1,0 +1,46 @@
+name: AppKit editor
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/appkit.yml
+      - macos/**
+      - src-tauri/**
+      - legal/**
+      - LICENSE
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the native engine and Swift state
+        run: |
+          xcrun swiftc --version
+          rustc --version
+          bash macos/check.sh
+      - name: Build and verify the local app
+        run: |
+          app="$RUNNER_TEMP/Extents AppKit.app"
+          bash macos/build.sh "$app"
+          codesign --verify --deep --strict "$app"
+          cargo tree --locked --manifest-path src-tauri/Cargo.toml \
+            --no-default-features --features appkit --edges normal,build --prefix none > "$RUNNER_TEMP/engine.txt"
+          if grep -E '^(tauri(-[^ ]+)?|wry|cef|webkit2gtk) ' "$RUNNER_TEMP/engine.txt"; then
+            echo "The native engine pulled in a web host."
+            exit 1
+          fi
+          otool -L "$app/Contents/MacOS/ExtentsAppKit" > "$RUNNER_TEMP/linked.txt"
+          if grep -E '/(WebKit|Chromium Embedded Framework)\.framework/' "$RUNNER_TEMP/linked.txt"; then
+            echo "The native editor linked a web runtime."
+            exit 1
+          fi
