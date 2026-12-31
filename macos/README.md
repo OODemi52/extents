@@ -39,7 +39,7 @@ bash macos/check.sh --gpu
 bash macos/check.sh --window
 ```
 
-The first command runs Swift value and ordering checks and the native Rust library tests. The [Mac CI job](../.github/workflows/appkit.yml) also builds the review bundle and checks its dependencies. The other two commands need local hardware. The GPU suite runs the ignored renderer tests. The window check needs a logged-in graphical session and creates two disposable PNGs in a temporary home. It links the editor sources to a separate test entry point. It exercises focus, selection, saves, panel reversals, conflict recovery and quit. It sends app-local events and checks layout geometry. It cannot measure the frames delivered to a physical display.
+The first command type-checks the full Swift editor and the window test entry point, then runs Swift value and ordering checks and the native Rust library tests. The [Mac CI job](../.github/workflows/appkit.yml) also builds the review bundle and checks its dependencies. The other two commands need local hardware. The GPU suite runs the ignored renderer tests. The window check needs a logged-in graphical session and creates two disposable PNGs in a temporary home. It links the editor sources to a separate test entry point. It checks a 25-point drag while the Exposure slider moves, focus, selection, saves, panel reversals, conflict recovery and quit. It sends app-local events and checks layout geometry. It cannot measure the frames delivered to a physical display.
 
 For hands-on review, open a copied folder with **⌘O**. Try these workflows.
 

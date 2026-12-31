@@ -65,6 +65,37 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
         return data
     }
 
+    // Deliver a drag to the same slider while its origin moves in the window.
+    // Changing the local coordinate system must contribute zero exposure.
+    private func checkExposureDrag(_ slider: AdjustmentSlider, in window: NSWindow,
+                                   session: EditingSession) throws {
+        let frame = slider.frame
+        defer { slider.frame = frame }
+        let width = Double(slider.bounds.width) - 20
+        try require(slider.doubleValue == 0 && width > 50 && slider.window === window,
+                    "Expected a neutral, laid out Exposure slider.")
+        let start = slider.convert(NSPoint(x: slider.bounds.midX, y: slider.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType, _ dx: CGFloat) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: start.x + dx, y: start.y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { throw EditorError(message: "Unable to create the slider drag event.") }
+            return event
+        }
+
+        slider.mouseDown(with: try event(.leftMouseDown, 0))
+        slider.frame = frame.offsetBy(dx: -13, dy: 0)
+        slider.mouseDragged(with: try event(.leftMouseDragged, 0))
+        try require(session.edits?.current.recipe.exposure_ev == 0, "Panel motion changed Exposure.")
+        slider.mouseDragged(with: try event(.leftMouseDragged, 25))
+        slider.mouseUp(with: try event(.leftMouseUp, 25))
+        let expected = Adjustment.exposure.value(at: 0.5 + 25 / width)
+        try require(session.edits?.current.recipe.exposure_ev == expected,
+                    "The drag included panel motion in the edit.")
+        print("PASS Exposure uses only the 25 pt pointer delta when the control moves")
+    }
+
     private func checkWindow() async throws {
         let args = CommandLine.arguments
         try require(args.count == 2 && args[1] == getenv("HOME").map { String(cString: $0) },
@@ -101,6 +132,9 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
                 windowNumber: window.windowNumber, context: nil, characters: "\u{f72b}",
                 charactersIgnoringModifiers: "\u{f72b}", isARepeat: false, keyCode: 119)
         else { throw EditorError(message: "Unable to construct the slider key event.") }
+        try await wait(for: "the Exposure track") { w.panelSlot.frame.width == 300 }
+        w.layoutSubtreeIfNeeded()
+        try checkExposureDrag(slider, in: window, session: session)
         try require(window.makeFirstResponder(slider), "Exposure did not accept focus.")
         window.sendEvent(end)
         try require(w.library.index == 0 && session.edits?.current.recipe.exposure_ev == slider.maxValue,

@@ -5,6 +5,11 @@ source macos/toolchain.sh
 
 case "${1:-}" in
     "")
+        # Catch SDK and Swift compatibility errors before compiling the engine.
+        for entry in macos/Main.swift macos/Tests/WindowChecks.swift; do
+            xcrun swiftc "${swift_options[@]}" -typecheck -import-objc-header macos/Extents.h \
+                "$entry" macos/Sources/*.swift
+        done
         xcrun swiftc "${swift_options[@]}" \
             macos/Sources/{LibraryWrites,Messages,Editing,Model,Placement,ScopeImage,ColorCube}.swift \
             macos/Tests/EditorChecks.swift -o "$CARGO_TARGET_DIR/EditorChecks"

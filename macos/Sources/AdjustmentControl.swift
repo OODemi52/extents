@@ -99,17 +99,18 @@ final class AdjustmentSlider: NSSlider {
             reset?()
             return
         }
-        let x = convert(event.locationInWindow, from: nil).x
-        let width = max(1, bounds.width - 20)
+        let x = Double(convert(event.locationInWindow, from: nil).x)
+        let width = max(1, Double(bounds.width) - 20)
         let t = field.fraction(doubleValue)
         let start = abs(10 + t * width - x) <= 12 ? t : min(1, max(0, (x - 10) / width))
-        gesture = (window.convertPoint(toScreen: event.locationInWindow).x, start, width)
+        let screenX = Double(window.convertPoint(toScreen: event.locationInWindow).x)
+        gesture = (screenX, start, width)
         if start != t { set(field.value(at: start), dragging: true) }
         needsDisplay = true
     }
     override func mouseDragged(with event: NSEvent) {
         guard let origin = gesture, let window, isEnabled else { return }
-        let x = window.convertPoint(toScreen: event.locationInWindow).x
+        let x = Double(window.convertPoint(toScreen: event.locationInWindow).x)
         let scale = event.modifierFlags.contains(.shift) ? 0.1 : 1
         let fraction = min(1, max(0, origin.fraction + (x - origin.x) / origin.width * scale))
         gesture = (x, fraction, origin.width)
