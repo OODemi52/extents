@@ -28,6 +28,9 @@ extension Application {
         let application = group("Extents AppKit")
         application.entry("About Extents AppKit") { NSApp.orderFrontStandardAboutPanel(nil) }
         application.entry("Settings…", key: ",") { [weak self] in self?.settings() }
+        if LocalDiagnostics.enabled {
+            application.entry("Local Diagnostics…") { [weak w] in LocalDiagnostics.inspect(in: w?.window) }
+        }
         application.addItem(.separator())
         application.addItem(
             withTitle: "Hide Extents", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

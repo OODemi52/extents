@@ -17,8 +17,9 @@ swift_options=(-parse-as-library -swift-version 6 -O -whole-module-optimization
 # sources. Only their program entry points differ.
 link_editor() {
     local entry="$1" destination="$2"
+    shift 2
     xcrun swiftc "${swift_options[@]}" -import-objc-header macos/Extents.h \
-        "$entry" macos/Sources/*.swift "$CARGO_TARGET_DIR/release/libextents_lib.a" \
+        "$entry" "$@" macos/Sources/*.swift "$CARGO_TARGET_DIR/release/libextents_lib.a" \
         -framework AppKit -framework Metal -framework CoreGraphics -framework QuartzCore \
         -framework CoreFoundation -framework IOKit -framework Security -framework SystemConfiguration \
         -lz -lc++ -Xlinker -dead_strip -o "$destination"
