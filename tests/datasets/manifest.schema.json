@@ -1,24 +1,30 @@
 {
   "$schema": "http://json-schema.org/draft-04/schema#",
-  "title": "Extents generated image corpus v1",
+  "title": "Extents image compatibility matrix v2",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "schemaVersion", "corpusVersion", "fixtures"],
+  "required": ["$schema", "schemaVersion", "corpusVersion", "matrix"],
   "properties": {
     "$schema": { "enum": ["./manifest.schema.json"] },
-    "schemaVersion": { "enum": [1] },
+    "schemaVersion": { "enum": [2] },
     "corpusVersion": { "$ref": "#/definitions/positiveInteger" },
-    "fixtures": {
+    "matrix": {
       "type": "object",
       "minProperties": 1,
       "additionalProperties": false,
       "patternProperties": {
-        "^[a-z][a-z0-9-]*$": { "$ref": "#/definitions/fixture" }
+        "^[a-z][a-z0-9-]*$": { "$ref": "#/definitions/case" }
       }
     }
   },
   "definitions": {
     "positiveInteger": { "type": "integer", "minimum": 1 },
+    "text": { "type": "string", "pattern": "\\S" },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://[^/\\s]+"
+    },
     "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "dimensions": {
       "description": "Width and height in pixels",
@@ -27,64 +33,152 @@
       "maxItems": 2,
       "items": { "$ref": "#/definitions/positiveInteger" }
     },
-    "fixture": {
+    "case": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "provenance",
-        "format",
-        "layout",
-        "orientation",
-        "icc",
-        "byteLength",
-        "sha256",
-        "expected"
-      ],
+      "required": ["format", "layout", "extensions", "stages"],
       "properties": {
-        "provenance": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "generator", "license"],
-          "properties": {
-            "kind": { "enum": ["generated"] },
-            "generator": { "type": "string", "pattern": "^[a-z0-9-]+\\.mjs$" },
-            "license": { "enum": ["MIT"] }
-          }
+        "format": { "$ref": "#/definitions/text" },
+        "layout": { "$ref": "#/definitions/text" },
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+$" }
         },
-        "format": { "type": "string", "minLength": 1 },
-        "layout": { "type": "string", "minLength": 1 },
-        "orientation": { "type": "integer", "minimum": 1, "maximum": 8 },
-        "icc": { "type": ["string", "null"], "minLength": 1 },
-        "byteLength": { "$ref": "#/definitions/positiveInteger" },
-        "sha256": { "$ref": "#/definitions/sha256" },
-        "expected": {
+        "stages": {
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "referenceDecode",
             "discovery",
             "thumbnail",
             "preview",
             "decode",
-            "processVersion",
-            "development",
-            "histogramPixels"
+            "development"
           ],
           "properties": {
-            "discovery": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": { "type": "string", "pattern": "^[a-z0-9]+$" }
-            },
-            "thumbnail": { "$ref": "#/definitions/dimensions" },
-            "preview": { "$ref": "#/definitions/dimensions" },
-            "decode": { "$ref": "#/definitions/dimensions" },
-            "rgb48leSha256": { "$ref": "#/definitions/sha256" },
-            "processVersion": { "enum": [1] },
-            "development": { "$ref": "#/definitions/dimensions" },
-            "histogramPixels": { "$ref": "#/definitions/positiveInteger" }
+            "referenceDecode": { "$ref": "#/definitions/stage" },
+            "discovery": { "$ref": "#/definitions/stage" },
+            "thumbnail": { "$ref": "#/definitions/stage" },
+            "preview": { "$ref": "#/definitions/stage" },
+            "decode": { "$ref": "#/definitions/stage" },
+            "development": { "$ref": "#/definitions/stage" }
+          }
+        },
+        "fixture": { "$ref": "#/definitions/fixture" }
+      },
+      "anyOf": [
+        { "required": ["fixture"] },
+        {
+          "properties": {
+            "stages": {
+              "additionalProperties": {
+                "properties": {
+                  "status": { "enum": ["planned", "unsupported"] }
+                }
+              }
+            }
           }
         }
+      ]
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["planned", "verified", "unsupported"] },
+        "evidence": { "$ref": "#/definitions/text" }
+      },
+      "oneOf": [
+        {
+          "properties": { "status": { "enum": ["planned"] } },
+          "maxProperties": 1
+        },
+        {
+          "properties": { "status": { "enum": ["verified", "unsupported"] } },
+          "required": ["evidence"]
+        }
+      ]
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provenance", "orientation", "icc", "byteLength", "sha256"],
+      "properties": {
+        "provenance": { "type": "object" },
+        "orientation": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "icc": { "type": ["string", "null"], "minLength": 1 },
+        "byteLength": { "$ref": "#/definitions/positiveInteger" },
+        "sha256": { "$ref": "#/definitions/sha256" },
+        "expected": { "$ref": "#/definitions/expected" }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "provenance": { "$ref": "#/definitions/generated" },
+            "expected": {
+              "required": ["decode", "sampleFormat", "sampleSha256"]
+            }
+          },
+          "required": ["expected"]
+        },
+        { "properties": { "provenance": { "$ref": "#/definitions/external" } } }
+      ]
+    },
+    "generated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "generator", "license"],
+      "properties": {
+        "kind": { "enum": ["generated"] },
+        "generator": { "type": "string", "pattern": "^[a-z0-9-]+\\.mjs$" },
+        "license": { "enum": ["MIT"] }
+      }
+    },
+    "external": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "source",
+        "creator",
+        "license",
+        "licenseUrl",
+        "retrievedOn"
+      ],
+      "properties": {
+        "kind": { "enum": ["external"] },
+        "source": { "$ref": "#/definitions/url" },
+        "creator": { "$ref": "#/definitions/text" },
+        "license": { "$ref": "#/definitions/text" },
+        "licenseUrl": { "$ref": "#/definitions/url" },
+        "retrievedOn": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "dependencies": {
+        "sampleSha256": ["sampleFormat"],
+        "sampleFormat": ["sampleSha256"],
+        "development": ["processVersion"]
+      },
+      "properties": {
+        "thumbnail": { "$ref": "#/definitions/dimensions" },
+        "preview": { "$ref": "#/definitions/dimensions" },
+        "decode": { "$ref": "#/definitions/dimensions" },
+        "sampleFormat": { "$ref": "#/definitions/text" },
+        "sampleSha256": { "$ref": "#/definitions/sha256" },
+        "processVersion": { "enum": [1] },
+        "development": { "$ref": "#/definitions/dimensions" },
+        "histogramPixels": { "$ref": "#/definitions/positiveInteger" }
       }
     }
   }

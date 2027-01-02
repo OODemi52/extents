@@ -1,126 +1,153 @@
-# Extents image corpus v1
+# Extents RAW and raster compatibility matrix
 
-Start with the same RGB16 chart under both TIFF extensions. Record the first
-stage that fails. A file can appear in Grid and show a camera JPEG even when
-the editor cannot develop its sensor data.
+A photograph can appear in Grid and show a camera JPEG even when the editor
+cannot develop the sensor data. Use the [versioned matrix](manifest.json)
+to locate the first failing stage. Corpus v2 has 12 cases across seven formats.
+The first two provide reproducible files. The other ten specify coverage still
+needed, including cases with existing Rust test inputs.
 
-## Reproduce a TIFF report
+## Coverage at `8a7c4a8`
 
-Run from the repository root with Node.js 20 or newer. The tests run in
-memory using Node built-ins. The second command creates a fresh directory
-outside the checkout. Choose a new path for each run.
+**Verified** means the named check ran on pinned bytes. Only independent
+reference decoding has run here. **Unsupported** identifies a known layout
+restriction in the engine. **Planned** applies to every other cell, including
+dimensions and behaviors shown as targets. A fixture hash or an existing unit
+test alone cannot establish desktop support.
+
+| Case | Reference decode | Discovery | Thumbnail | Preview | Extents decode | Development |
+| --- | --- | --- | --- | --- | --- | --- |
+| TIFF RGB16 | **Verified** RGB48LE | tif, tiff | 300 × 150 | 320 × 160 | 16-bit neighbors | 320 × 160 upright |
+| PNG RGBA8 | **Verified** RGBA | png | 48 × 32 on white | 48 × 32 on white | Straight alpha | 48 × 32, alpha preserved |
+| JPEG Display P3, EXIF 6 | Planned | jpg, jpeg | 51 × 300 | 72 × 420 | Oriented primary | Rotate once, match P3 swatch |
+| PNG Display P3 | Planned | png | 8 × 1 | 8 × 1 | Preserve alpha | Match pre-JPEG proxy within 1 code |
+| TIFF linear Gray16 | Planned | tif, tiff | 2 × 1 | 2 × 1 | Gray 32768 ≈ 0.5 linear | Midpoint near sRGB 188 |
+| TIFF ProPhoto RGBA16 | Planned | tif, tiff | 24 × 8 | 24 × 8 | Apply EXIF 6 once | Keep signed color and alpha |
+| DNG Bayer, no JPEG | Planned | dng | RAW fallback | RAW fallback | CFA and levels | Check ramp, crop and highlights |
+| Canon CR3 Bayer | Planned | cr3 | PRVW or fallback | PRVW or fallback | Sensor dimensions | Match active area and saved crop |
+| Sony ARW Bayer | Planned | arw | EXIF or fallback | EXIF or fallback | Sensor dimensions | Match crop, rotate once |
+| DNG linear RGB | Planned | dng | Check embedded | Check embedded | Record decoder result | **Unsupported** multi-sample |
+| RAF X-Trans | Planned | raf | Check embedded | Check embedded | Record decoder result | **Unsupported** 6 × 6 CFA |
+| DNG monochrome | Planned | dng | Check embedded | Check embedded | Record decoder result | **Unsupported** no CFA |
+
+[Discovery](../../src-tauri/src/apple/library.rs) checks suffixes. The
+[cache](../../src-tauri/src/core/cache/generator.rs) makes separate JPEGs
+capped at 300 and 800 pixels on the long edge without upscaling. For RAW,
+record [container decode](../../src-tauri/src/core/image/source/decode.rs)
+before the [development gate](../../src-tauri/src/core/image/source/raw.rs).
+The gate requires one sample per photosite, a 2 × 2 RGB CFA, three color
+planes and a 3 × 3 camera matrix. An unsupported layout should produce a
+specific error and leave the next selection usable.
+
+## Reproduce the first two cases
+
+Use [Node.js 20.15 or 22.2+](https://nodejs.org/api/zlib.html#zlibcrc32data-value)
+from the repository root. Tests run offline in memory. Generation checks all
+file pins before creating a fresh directory. It skips cases without fixtures
+and all external sources. Use a new path for each run.
 
 ```sh
 node --test tests/datasets/dataset.test.mjs
-node tests/datasets/generate.mjs ../extents-tiff-v1
+node tests/datasets/generate.mjs ../extents-corpus-v2
 ```
 
-The generator checks the pinned file hash before writing `tiff-rgb16.tif` and
-`tiff-rgb16.tiff`. Both files contain the same 320 × 160 image in one
-uncompressed little-endian RGB strip. Orientation is 1. Extents assumes sRGB
-for this untagged raster. The chart and generator are original synthetic
-material under the [repository license](../../LICENSE).
-
-1. Open each file directly, then open the folder. Record the corpus version,
-   fixture ID, suffix, host, commit, OS, GPU and texture limit. For each
-   stage below, record dimensions or the first error, then repeat with a
-   warm cache. Mark preview skipped if full development wins the race.
-2. Compare the neutral Process 1 view at 1:1 with a full-size CLI render of
-   the same fresh file. A CLI render exercises the shared engine. Check
-   discovery, cached JPEGs and presentation in the desktop host.
-3. If the file is listed but both derivatives and the CLI fail, capture the
-   [TIFF decoder error](../../src-tauri/src/core/image/source/raster.rs).
-   If the derivatives succeed, check the full decode and the
-   [GPU texture limit](../../src-tauri/src/renderer/input/mod.rs) separately.
-   If the control passes, vary one factor per synthetic case, such as LZW
-   compression, orientation 6, an ICC profile or a long edge over the limit.
-   A truncated file should fail cleanly and leave the next selection usable.
+1. **TIFF** — Open the identical `tiff-rgb16.tif` and `tiff-rgb16.tiff`
+   directly and by folder. Each file has one little-endian uncompressed RGB
+   strip. The four corners in row order are red, green, blue and yellow.
+   Check 32768 and 32769 in the bottom grays before 8-bit output. If both
+   derivatives and the CLI fail, capture the [raster decoder error](../../src-tauri/src/core/image/source/raster.rs).
+   If only the full view fails, check source import and the
+   [GPU texture limit](../../src-tauri/src/renderer/input/mod.rs). Change
+   one factor at a time next, such as compression, rotation, ICC or size.
+2. **PNG** — Open `png-rgba8.png` the same way. The middle patches are
+   transparent magenta above black with alpha 128. At the JPEG encoder input
+   expect white and gray 127 respectively. Check the full source separately
+   for alpha 0 and 128. None of the 256 transparent pixels should trigger
+   clipping or contribute to the full display histogram.
+3. **Both** — These untagged rasters use the sRGB fallback and upright
+   orientation. Compare a fresh neutral Process 1 CLI render at full size
+   with the settled editor at 1:1. Save a small exposure edit on a disposable
+   copy, reopen and compare that same recipe. Check cold and warm caches.
+   Mark a preview skipped if the full image wins the race.
 
 ```sh
-extents-cli render ../extents-tiff-v1/tiff-rgb16.tif --process-version 1 --full-resolution --output ../neutral-v1.png
+extents-cli render ../extents-corpus-v2/tiff-rgb16.tif --process-version 1 --full-resolution --output ../neutral-tiff.png
+extents-cli render ../extents-corpus-v2/png-rgba8.png --process-version 1 --full-resolution --output ../neutral-png.png
 ```
 
-The [manifest](manifest.json) pins the file and decoded sample SHA-256 values.
-`rgb48leSha256` covers top-to-bottom, interleaved RGB with unsigned 16-bit
-little-endian samples, before color conversion. An independent decoder can
-check it with the following command.
+For independent verification, compare each digest with `fixture.expected.sampleSha256`
+before color conversion. Samples are interleaved in row order, RGB16
+little-endian for TIFF and straight RGBA8 for PNG.
 
 ```sh
-ffmpeg -v error -xerror -i ../extents-tiff-v1/tiff-rgb16.tif -frames:v 1 -pix_fmt rgb48le -f hash -hash sha256 -
+ffmpeg -v error -xerror -i ../extents-corpus-v2/tiff-rgb16.tif -frames:v 1 -pix_fmt rgb48le -f hash -hash sha256 -
+ffmpeg -v error -xerror -i ../extents-corpus-v2/png-rgba8.png -frames:v 1 -pix_fmt rgba -f hash -hash sha256 -
 ```
 
-## Compatibility matrix
+## What to record
 
-These are expected outcomes at `8a7c4a8`. Only the first row ships in this
-corpus. **Existing** identifies project test inputs. **Planned** identifies
-missing end-to-end cases. Record pass, fail, skipped or untested per stage.
-Sizes are width × height in pixels. Thumbnail and preview are independent
-JPEG derivatives with 300 and 800 px long-edge caps, respectively.
+Record corpus version, case ID, suffix, commit, host, OS, GPU and texture
+limit. For each stage record pass, fail, skipped or untested, along with
+dimensions, first error and the reproduction command. Keep these observations
+separate from the matrix targets.
 
-| Case | Discovery | Thumbnail | Preview | Source decode | Development |
-| --- | --- | --- | --- | --- | --- |
-| v1 RGB16 TIFF | Both suffixes by file and folder | 300 × 150 | 320 × 160 | Exact RGB48LE hash | Neutral Process 1, 320 × 160, four corners upright |
-| Existing P3 JPEG, EXIF 6 | JPG and JPEG | 51 × 300 | 72 × 420 | Use the primary image over the blue embedded decoy | Rotate once, check against the P3 primary |
-| Existing PNG, P3 and gray | PNG | Fit primary | Fit primary | Preserve 16-bit neighbors and alpha | Neutral P3 swatches within 1 code of the pre-JPEG proxy. Invalid ICC shows fallback on the selected file |
-| Existing Gray16 and ProPhoto RGBA16 TIFF | TIF and TIFF | Fit primary | Linear gray midpoint gives sRGB code 188 before JPEG | Gray 32768 maps to about 0.5 in linear light | Orientation 6 maps 8 × 24 to 24 × 8. Preserve alpha and signed working color |
-| Planned Bayer DNG | DNG | Exercise missing-JPEG fallback | Exercise fallback | Verify CFA, levels, dimensions and crop | Known neutral ramp and highlight patches, crop and rotate once |
-| Planned Canon CR3 and Sony ARW | Both extensions | Eligible PRVW or EXIF JPEG | Recheck eligibility at 800 px | Verify sensor dimensions, active area and recommended crop | Compare settled edit and reopened render. Record camera framing and color differences |
-| Planned linear RGB DNG, X-Trans RAF or monochrome RAW | Recognized suffix can list | Embedded JPEG may work | Embedded JPEG may work | Record decoder success or specific failure | Reject unsupported layout explicitly. Never treat a proxy as editable |
+- **Color and orientation.** Use the [profiled raster tests](../../src-tauri/src/core/image/source/raster_tests.rs)
+  and [ProPhoto GPU test](../../src-tauri/src/renderer/processing_graph/raster_icc_tests.rs).
+  Exercise EXIF 1–8 including mirrors. For the [P3 JPEG control](../../src-tauri/src/core/image/preview_tests.rs),
+  both cache centers should be within four sRGB codes of (213, 115, 34).
+  A blue result identifies the embedded decoy. Check invalid-profile fallback.
+- **Banding and clipping.** Compare TIFF ramp row 60 and one-pixel stripes
+  on row 100 at 1:1, two nearby Fit sizes and matched export. Moving stripe
+  patterns suggest minification. Compare [warnings](../../src-tauri/src/shaders/presentation.wgsl)
+  at 1:1 with actual output codes over the 0, 1, 254 and 255 gray controls.
+  Expect blue at 0 and red at 255. Yellow can hit both endpoints across
+  channels. Toggling warnings must preserve export and histogram counts.
+- **Display histogram.** Bin rounded 8-bit sRGB values from the same frame,
+  skipping nonfinite and zero-alpha samples. The [GPU scopes](../../src-tauri/src/shaders/display_scopes.wgsl)
+  use `floor((2126R + 7152G + 722B + 5000) / 10000)` for luma. Each plane
+  should total 51,200 for TIFF or 1,280 for PNG. Compare drag, settle and reopen.
+- **RAW handoff.** Identify [camera JPEG](../../src-tauri/src/core/image/embedded_preview.rs),
+  cache hit or full fallback for each derivative. Test a damaged or undersized
+  JPEG and a late response after switching photos. Compare borders, landmarks,
+  orientation and color as the camera view gives way to the saved edit.
+  Compare the settled frame with the reopened edit. The [Bayer test](../../src-tauri/src/renderer/processing_graph/raw_development_tests.rs)
+  starts at sensor samples and leaves container coverage open.
 
-The [RAW source gate](../../src-tauri/src/core/image/source/raw.rs) requires
-one sample per photosite, a 2 × 2 RGB CFA, three color planes and a 3 × 3
-camera matrix. Record container decode separately from this gate. For RAW
-previews, log the selected embedded image, cache hit or full fallback. Test
-a damaged or undersized JPEG and a late reply after switching photos.
-A valid camera rendering may differ from the saved edit. Check borders,
-landmarks, orientation and missing rows through the switch.
+## Provenance and versioning
 
-## Pixel checks
+The [Draft 4 schema](manifest.schema.json) separates a planned case from
+an admitted `fixture`. A verified stage requires a pinned fixture and evidence.
+Unsupported stages cite the engine restriction. Both kinds of fixture pin
+`byteLength`, file `sha256`, orientation and ICC. Use
+[`verifyFixture`](fixtures.mjs) on supplied bytes before testing.
 
-- **Geometry and precision.** The corners read red, green, blue and yellow
-  in row order. The two bottom grays are 32768 and 32769 before conversion.
-  Check their separation before 8-bit output. Exercise EXIF 1–8 on an
-  asymmetric variant, including mirrors. For the existing P3 JPEG, both
-  cache sizes should have a center within 4 sRGB codes of (213, 115, 34).
-- **Banding.** Compare the rising gray ramp (row 60) and alternating
-  one-pixel stripes (row 100) at 1:1, two nearby Fit sizes and a matched
-  export. Moving stripe patterns suggest minification. Check stable ramp
-  steps against decoded values and the full display image.
-- **Histogram and clipping.** Independently bin rounded 8-bit sRGB output
-  from the same full frame. Exclude zero-alpha and nonfinite samples. Compute
-  luma as `floor((2126R + 7152G + 722B + 5000) / 10000)`. Each of the four
-  planes totals 51,200 for this opaque chart. Compare drag,
-  settle and reopen at the same edit. The top gray patches target 0, 1,
-  254 and 255. Check red and blue warnings against actual output endpoints
-  at 1:1. Yellow can reach both endpoints across channels while retaining
-  color. Record all-channel black/white separately. Toggling warnings
-  should preserve the export and counts.
+- **Generated** records name a local generator and the [MIT license](../../LICENSE).
+  Pin the reference dimensions, sample format and sample hash even when
+  development is unsupported. Use the offline Node test above for public CI.
+  Validate the manifest separately against the schema. The current AppKit
+  workflow skips dataset-only changes.
+  [Native checks](../../macos/README.md#check-a-change) cover GPU and window paths separately.
+- **External** records require an HTTPS source page, creator, license,
+  `licenseUrl` documenting rights and `retrievedOn`. Pin only reviewed files.
+  Specify only known expectations, such as preview size on an unsupported RAW.
+  Keep original bytes outside the repository, use disposable copies and an
+  isolated cache, and exclude personal paths, EXIF, sidecars and derived images
+  from shared artifacts. Reduce failures to generated CI cases.
 
-The [raster tests](../../src-tauri/src/core/image/source/raster_tests.rs),
-[proxy tests](../../src-tauri/src/core/image/preview_tests.rs) and
-[embedded JPEG tests](../../src-tauri/src/core/image/embedded_preview.rs)
-supply the first controls. The [ProPhoto test](../../src-tauri/src/renderer/processing_graph/raster_icc_tests.rs)
-checks working color on the GPU. The [Bayer test](../../src-tauri/src/renderer/processing_graph/raw_development_tests.rs)
-starts at sensor samples. A generated DNG would add container coverage.
-The [Mac checks](../../macos/README.md#check-a-change) exercise GPU and
-window paths separately. The portable tests cover fixture integrity only.
+Bump `corpusVersion` for fixture or expectation changes and `schemaVersion`
+when the contract changes. Preserve IDs for the same case.
 
-## Versioning and CC0 masterset plan
+## Opt-in CC0 masterset
 
-Use the offline Node test command above for public CI. The current AppKit
-path filter skips dataset-only PRs. Validate the manifest separately with
-a Draft 4 [JSON Schema](manifest.schema.json) validator.
-Bump `corpusVersion` when fixtures or
-expectations change and `schemaVersion` when the contract changes. Preserve
-fixture IDs for the same case. Pin the generator revision, input parameters,
-hashes, and expected stage results in review.
+The [RawSpeed masterset](https://darktable-org.github.io/rawspeed/ReferenceSampleArchive.html#masterset) snapshot
+`fa8e81b` from 2026-12-27 contains **40 image paths totaling 1,107,738,443 bytes**
+by public metadata. The [checksum job](https://github.com/darktable-org/rawspeed/actions/runs/52068270328/job/160996874224)
+reported 40 distinct paths ending in `: OK`. Each path matched exactly once
+in the [Fornax manifest](https://github.com/Glatzel/fornax/blob/ec6198ae35136f9597f0873ad1863980b2e6041b/crates/decoder-tracker/data/manifest.csv)
+and [LibRaw test index](https://github.com/sdcb/Sdcb.LibRaw.TestData/blob/02263d361b36cd8d45b397ef1cd0a2e5567d7b99/docs/rpu_results.tsv).
+The CSV `size` and second TSV field agreed for every path before summing.
+The total excludes repository and cache overhead. No image was retrieved.
 
-For an opt-in CC0 masterset, start with a Bayer DNG, a Canon CR3 and a Sony
-ARW. Include a naturally rotated frame and a matching camera JPEG. Review
-each file's source page, creator, explicit CC0 evidence and metadata before
-admission. Record those references, retrieval date, byte size, SHA-256,
-camera/layout, orientation, crop and known limitations in a separate
-versioned index. Pin each sample individually and verify its checksum before
-use. Keep originals outside the repository and use disposable copies with
-an isolated cache. Keep private originals, paths, EXIF, sidecars and derived
-images out of shared artifacts. Reduce failures to a generated case for CI.
+The snapshot includes five DNGs and three ARWs, with no CR3. Review one
+Bayer DNG and one ARW for layout, crop and per-file CC0 evidence. Source a
+Canon CR3 separately with the same review. Include a rotated frame and a
+matching camera JPEG. No external sample has been admitted to this corpus.

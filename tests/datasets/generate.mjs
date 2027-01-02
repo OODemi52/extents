@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { rgb16Tiff } from "./rgb16.mjs";
+import { generatedFiles } from "./fixtures.mjs";
 
 const destination = process.argv[2];
 if (process.argv.length !== 3 || !destination || destination.startsWith("-")) {
@@ -13,16 +12,11 @@ if (process.argv.length !== 3 || !destination || destination.startsWith("-")) {
 const manifest = JSON.parse(
   readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 );
-const fixture = manifest.fixtures["tiff-rgb16"];
-const bytes = rgb16Tiff();
-const sha256 = createHash("sha256").update(bytes).digest("hex");
-if (bytes.length !== fixture.byteLength || sha256 !== fixture.sha256) {
-  throw new Error("Generated TIFF differs from the pinned corpus");
-}
+const files = generatedFiles(manifest.matrix);
 
-// A fresh directory keeps stale edits and unrelated files out of the scan.
+// Check all pins before creating a fresh directory. Never reuse old edits.
 mkdirSync(destination);
-for (const name of ["tiff-rgb16.tif", "tiff-rgb16.tiff"]) {
+for (const [name, { bytes, sha256 }] of files) {
   const file = join(destination, name);
   writeFileSync(file, bytes, { flag: "wx" });
   console.log(sha256, file);
