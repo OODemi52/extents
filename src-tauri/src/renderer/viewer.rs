@@ -25,6 +25,8 @@ pub(super) struct Viewer {
     image_quad_scale_x: f32,
     image_quad_scale_y: f32,
     fit_scale: f32,
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    manual_basis: Option<[u32; 2]>,
 }
 
 impl Viewer {
@@ -39,6 +41,8 @@ impl Viewer {
             image_quad_scale_x: 1.0,
             image_quad_scale_y: 1.0,
             fit_scale: 1.0,
+            #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+            manual_basis: None,
         }
     }
 
@@ -60,6 +64,19 @@ impl Viewer {
         self.user_scale = scale;
         self.user_offset_x = offset_x;
         self.user_offset_y = offset_y;
+    }
+
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    pub(super) fn update_stage(
+        &mut self,
+        size: [u32; 2],
+        basis: Option<[u32; 2]>,
+        zoom: f32,
+        offset: [f32; 2],
+    ) {
+        self.viewport = Viewport::new(0, 0, size[0], size[1]);
+        self.manual_basis = basis;
+        self.update_user_transform(zoom, offset[0], offset[1]);
     }
 
     /// Stores whether transparent images should draw over the checkerboard background.
@@ -117,6 +134,27 @@ impl Viewer {
         let surface_width = surface_width as f32;
         let surface_height = surface_height as f32;
 
+        // Match Placement.displayed in Swift. The stage fills the surface.
+        // Preserve the original gesture through resizes and texture changes,
+        // clamping only the displayed pan. Picking uses this same transform.
+        #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+        if let Some([width, height]) = self.manual_basis {
+            let x = width as f32 / surface_width;
+            let y = height as f32 / surface_height;
+            let scale =
+                self.user_scale * (x / self.image_quad_scale_x).min(y / self.image_quad_scale_y);
+            let pan = |offset: f32, quad: f32| {
+                let overflow = (scale * quad - 1.0).max(0.0);
+                offset.clamp(-overflow, overflow)
+            };
+            return Some(ViewerTransform {
+                scale,
+                offset_x: pan(self.user_offset_x * x, self.image_quad_scale_x),
+                offset_y: pan(self.user_offset_y * y, self.image_quad_scale_y),
+                checkerboard_enabled: self.checkerboard_enabled,
+            });
+        }
+
         let viewport_center_x = self.viewport.x as f32 + self.viewport.width as f32 / 2.0;
         let viewport_center_y = self.viewport.y as f32 + self.viewport.height as f32 / 2.0;
 
@@ -172,6 +210,41 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    #[test]
+    fn stage_manual_zoom_survives_texture_arrival_and_resize_then_returns_to_fit() {
+        let mut viewer = Viewer::new(800, 600);
+        let basis = Some([800, 600]);
+        // Input can precede the preview. A 2:1 image at this zoom occupies
+        // 1200 x 600 pixels, with 100 px requested pan along each axis.
+        for (width, expected_pan) in [(800, 100.0), (1100, 50.0), (1400, 0.0), (800, 100.0)] {
+            viewer.update_stage([width, 600], basis, 1.5, [0.25, 1.0 / 3.0]);
+            let ratio = width as f32 / 1200.0;
+            viewer.update_image_quad_scale((1.0 / ratio).min(1.0), ratio.min(1.0));
+            viewer.update_fit_scale(width, 600);
+            let t = viewer.transform_for_surface(width, 600).unwrap();
+            let pixels = t.scale * viewer.image_quad_scale_x * width as f32;
+            assert!((pixels - 1200.0).abs() < 0.001);
+            assert!((t.offset_x * width as f32 / 2.0 - expected_pan).abs() < 0.001);
+            assert!(t.offset_y.abs() < 0.00001);
+            let x = width as f32 / 2.0 + expected_pan + 0.1;
+            assert_eq!(
+                viewer.source_pixel_at(x, 300.1, [width, 600], [2400, 1200]),
+                Some([1200, 600])
+            );
+        }
+
+        // A new selection resets both manual pan and basis before its first
+        // texture. The oriented portrait replaces a landscape preview.
+        viewer.update_stage([800, 600], None, 0.97, [0.0; 2]);
+        for (x, y) in [(1.0, 2.0 / 3.0), (0.375, 1.0)] {
+            viewer.update_image_quad_scale(x, y);
+            viewer.update_fit_scale(800, 600);
+            let t = viewer.transform_for_surface(800, 600).unwrap();
+            assert_eq!([t.scale, t.offset_x, t.offset_y], [0.97, 0.0, 0.0]);
+        }
+    }
 
     #[test]
     fn picker_inverts_fit_zoom_pan_and_excludes_letterbox_and_panels() {

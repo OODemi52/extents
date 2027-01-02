@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use tauri::async_runtime;
+use crate::background;
 
 use super::input::{build_input_from_path, Input};
 use crate::core::sidecar::{load_sidecar, Sidecar};
@@ -21,7 +21,7 @@ pub(super) struct DecodedInput {
 /// The full image and its optional saved recipe are decoded off the UI thread.
 /// A temporary JPEG has no sidecar of its own.
 pub(super) async fn decode_input(path: String, full: bool) -> Result<DecodedInput, String> {
-    async_runtime::spawn_blocking(move || {
+    background::spawn_blocking(move || {
         let start = Instant::now();
         let input = build_input_from_path(&path).map_err(|error| format!("{error:#}"))?;
         let build_ms = start.elapsed().as_secs_f64() * 1000.0;

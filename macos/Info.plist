@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Extents AppKit</string>
+    <key>CFBundleDisplayName</key><string>Extents AppKit</string>
+    <key>CFBundleIdentifier</key><string>local.extents.review.appkit</string>
+    <key>CFBundleExecutable</key><string>ExtentsAppKit</string>
+    <key>CFBundleIconFile</key><string>Extents.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.4.4</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Extents · Local evaluation</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Open selected photos and save their edits beside the originals.</string>
+</dict>
+</plist>

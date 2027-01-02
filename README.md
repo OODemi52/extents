@@ -59,6 +59,8 @@ RAW development supports one-plane, 2×2 RGB Bayer sources. The RAW view uses a 
 
 ## Getting Started
 
+The default build uses React and Tauri. For the optional Swift and AppKit editor, see the [native Mac build and review guide](macos/README.md). Both use the Rust photo engine.
+
 ### Prerequisites
 
 - [Node.js](https://nodejs.org/) and npm

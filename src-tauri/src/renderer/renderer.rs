@@ -11,13 +11,12 @@ use super::processing_graph::{ImageProcessingGraph, PendingScope};
 use super::schedule::{RenderSchedule, RenderState};
 use super::source_recipe::{RenderRecipe, SourceRecipe};
 use super::viewer::Viewer;
-use super::FrameOpening;
+use super::{FrameOpening, WindowTarget};
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
 use anyhow::Result;
 use log::{error, info};
 use std::path::Path;
-use tauri::WebviewWindow;
 
 pub struct Renderer {
     gpu: GpuContext,
@@ -36,7 +35,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(window: WebviewWindow) -> Result<Self> {
+    pub fn new(window: WindowTarget) -> Result<Self> {
         let gpu = match GpuContext::new() {
             Ok(gpu) => gpu,
             Err(error) => return Err(error),
@@ -131,6 +130,25 @@ impl Renderer {
         self.viewer.update_fit_scale(window_width, window_height);
 
         self.apply_transform();
+    }
+
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    pub(super) fn present_stage(
+        &mut self,
+        size: [u32; 2],
+        basis: Option<[u32; 2]>,
+        zoom: f32,
+        offset: [f32; 2],
+    ) {
+        // Resize draws immediately. Install the matching transform first so
+        // no frame presents the old camera against the new surface.
+        self.viewer.update_stage(size, basis, zoom, offset);
+        if size != [self.surface.width(), self.surface.height()] {
+            self.resize(size[0], size[1]);
+        } else if self.has_image {
+            self.apply_transform();
+            self.render();
+        }
     }
 
     pub fn resize(&mut self, new_width: u32, new_height: u32) {

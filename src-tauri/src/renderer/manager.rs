@@ -1,9 +1,8 @@
-use super::FrameOpening;
+use super::{FrameOpening, WindowTarget};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use log::{info, warn};
-use tauri::WebviewWindow;
 
 use super::image_load::{decode_input, FullImageInfo};
 use super::inspection::{DisplayScope, DisplayScopeKind, GamutScope};
@@ -56,7 +55,7 @@ impl RendererManager {
     }
 
     /// Initializes the live renderer for the current window.
-    pub fn init_renderer(&mut self, window: WebviewWindow) -> Result<(), String> {
+    pub fn init_renderer(&mut self, window: WindowTarget) -> Result<(), String> {
         if self.renderer.is_some() {
             warn!("Renderer already initialized.");
             return Ok(());
@@ -148,6 +147,26 @@ impl RendererManager {
         manager
             .pending_renderer(&source_path, request_id)?
             .set_input(decoded, None)
+    }
+
+    /// AppKit supplies the whole layer in physical pixels, with no WebView insets.
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    pub(crate) fn present_stage(
+        &mut self,
+        path: &str,
+        request_id: u64,
+        size: [u32; 2],
+        basis: Option<[u32; 2]>,
+        zoom: f32,
+        offset: [f32; 2],
+    ) -> Result<(), String> {
+        let renderer = self
+            .renderer
+            .as_mut()
+            .filter(|r| r.owns_request(path, request_id))
+            .ok_or_else(|| "Photo selection changed".to_owned())?;
+        renderer.present_stage(size, basis, zoom, offset);
+        Ok(())
     }
 
     /// Updates the logical interaction viewport and recalculates image placement.

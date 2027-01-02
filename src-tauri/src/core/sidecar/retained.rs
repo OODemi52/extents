@@ -32,21 +32,7 @@ impl RetainedPhoto {
     pub fn check(&self) -> Result<(), SidecarError> {
         let path = Path::new(&self.path);
         #[cfg(unix)]
-        let unchanged = {
-            use std::os::unix::fs::MetadataExt;
-            let stamp = |m: &Metadata| {
-                (
-                    m.dev(),
-                    m.ino(),
-                    m.len(),
-                    m.mtime(),
-                    m.mtime_nsec(),
-                    m.ctime(),
-                    m.ctime_nsec(),
-                )
-            };
-            stamp(&self.initial) == stamp(&metadata(&self.path)?)
-        };
+        let unchanged = self.matches(&metadata(&self.path)?);
         #[cfg(not(unix))]
         let unchanged = fingerprint(path)? == self.source;
         if !unchanged {
@@ -56,6 +42,31 @@ impl RetainedPhoto {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn matches(&self, current: &Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = |m: &Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        stamp(&self.initial) == stamp(current)
+    }
+
+    #[cfg(all(feature = "appkit", not(feature = "desktop")))]
+    pub(crate) fn save_edits(
+        &self,
+        sidecar: &Sidecar,
+    ) -> Result<super::EditRevision, SidecarError> {
+        super::save_for_source(&self.path, sidecar, Some(self))
     }
 
     pub fn read_edits(&self) -> Result<Sidecar, SidecarError> {

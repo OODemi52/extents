@@ -1,3 +1,8 @@
+#[cfg(all(feature = "appkit", not(feature = "desktop")))]
+use crate::apple::WindowTarget;
+#[cfg(feature = "desktop")]
+use tauri::WebviewWindow as WindowTarget;
+
 mod context;
 mod display_resources;
 #[cfg(test)]
