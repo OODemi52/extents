@@ -4,10 +4,10 @@ The desktop and the CLI use the same processing graph and edit files. The extern
 
 ## Render without saving edits
 
-Run these commands from the checkout after [installing the prerequisites](../../README.md#prerequisites). On macOS, run `./scripts/compile-macos-icon.sh` before the first standalone Cargo build. A compatible graphics adapter is required.
+Run these commands from the checkout with Rust and a native build toolchain. The [headless build](../../src-tauri/README.md) skips desktop setup and Mac icon generation. Rendering still requires a compatible graphics adapter.
 
 ```sh
-cargo build --locked --manifest-path src-tauri/Cargo.toml --bin extents-cli
+cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin extents-cli
 cli=src-tauri/target/debug/extents-cli
 photo=/path/to/copy.CR3
 run=$(mktemp -d)
