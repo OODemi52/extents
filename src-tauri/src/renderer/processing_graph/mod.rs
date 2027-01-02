@@ -1,8 +1,8 @@
 mod graph;
 mod parameters;
+mod scope_readback;
 mod stages;
 
 pub(super) use graph::ImageProcessingGraph;
-#[cfg(any(feature = "desktop", feature = "appkit"))]
-pub(super) use graph::PendingScope;
 pub(super) use parameters::DevelopmentParameters;
+pub(super) use scope_readback::PendingScope;

@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use log::{info, warn};
 
 use super::image_load::{decode_input, FullImageInfo};
-use super::inspection::{DisplayScope, DisplayScopeKind, GamutScope};
-use super::processing_graph::PendingScope;
 use super::renderer::Renderer;
 use super::schedule::RenderState;
 use crate::core::editing::{EditRecipe, ProcessVersion, WhiteBalance, WhiteBalanceInspection};
 use crate::core::sidecar::Sidecar;
+use crate::renderer::inspection::{DisplayScope, DisplayScopeKind, GamutScope};
+use crate::renderer::processing_graph::PendingScope;
 
 pub type RendererManagerHandle = Arc<Mutex<RendererManager>>;
 
