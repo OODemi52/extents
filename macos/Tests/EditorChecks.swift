@@ -9,7 +9,34 @@ import Foundation
         gestures()
         scopes()
         await libraryWrites()
+        diagnostics()
         print("Passed ten slider mappings, late receipts, gestures, scopes and pending library writes.")
+    }
+
+    static func diagnostics() {
+        typealias D = LocalDiagnostics
+        precondition(D.enabled)
+        for op: OperationName in [.view, .edit, .thumbnail, .metadata, .clipping, .scope, .gamut] {
+            precondition(D.Call.begin(op) == nil)
+        }
+        precondition(D.snapshot().isEmpty)
+        let first = D.Call(.import)!
+        let second = D.Call.begin(.save)!
+        second.finish(.sidecar)
+        first.finish(.io)
+        precondition(D.snapshot().map(\.sequence) == [2, 1])
+        precondition(D.Outcome(rust: 255) == .rustFailed)
+        DispatchQueue.concurrentPerform(iterations: D.capacity * 4) { _ in
+            D.Call.begin(.preview)!.finish(.ok)
+        }
+        let concurrent = D.snapshot()
+        precondition(concurrent.count == D.capacity && Set(concurrent.map(\.sequence)).count == D.capacity)
+        for _ in 0...D.capacity { D.Call.begin(.develop)!.finish(.ok) }
+        let newest = D.snapshot()
+        precondition(newest.count == D.capacity && newest.allSatisfy { $0.operation == .develop })
+        precondition(newest.last!.sequence - newest.first!.sequence == UInt64(D.capacity - 1))
+        precondition(D.text().hasPrefix("#\(newest.last!.sequence)  develop  ok"))
+        print("PASS diagnostics allowlist, concurrent IDs, completion order and bounded eviction")
     }
 
     @MainActor static func libraryWrites() async {

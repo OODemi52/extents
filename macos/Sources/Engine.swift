@@ -38,17 +38,37 @@ enum Engine {
         return result
     }
 
-    private static func call<T: Decodable>(
-        _ data: Data, limit: Int, as type: T.Type,
-        _ invoke: (UnsafePointer<UInt8>, Int) -> UnsafeMutablePointer<CChar>?
+    private static func call<Input: Encodable, T: Decodable>(
+        _ input: Input, limit: Int, as type: T.Type, trace: LocalDiagnostics.Call?,
+        _ invoke: (UnsafePointer<UInt8>, Int, UInt64) -> ExtentsTimedReply
     ) throws -> T {
+        let queueNS = trace?.elapsed ?? 0
+        var outcome = LocalDiagnostics.Outcome.encode
+        var rustNS: UInt64?
+        defer { trace?.finish(outcome, queueNS: queueNS, rustNS: rustNS) }
+        let data = try JSONEncoder().encode(input)
+        outcome = .rejected
         let reply = try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             guard (1...limit).contains(buffer.count),
                 let bytes = buffer.bindMemory(to: UInt8.self).baseAddress
             else { throw EditorError(message: "Invalid request size.") }
-            return invoke(bytes, buffer.count)
+            return invoke(bytes, buffer.count, trace?.sequence ?? 0)
         }
-        return try decode(reply, type)
+        if let trace {
+            if reply.sequence == trace.sequence {
+                rustNS = reply.elapsed_ns
+                outcome = .init(rust: reply.outcome)
+            } else {
+                outcome = .mismatch
+            }
+        }
+        // Always decode and release the ordinary reply, even on a trace mismatch.
+        do {
+            return try decode(reply.reply, type)
+        } catch {
+            if outcome == .ok { outcome = .decode }
+            throw error
+        }
     }
 
     @MainActor static func start(layer: CAMetalLayer, size: PixelSize) async throws {
@@ -76,21 +96,22 @@ enum Engine {
     }
 
     static func open(_ urls: [URL], recursive: Bool) async throws -> [Photo] {
+        let trace = LocalDiagnostics.Call(.import)
         guard (1...Int(EXTENTS_IMPORT_COUNT)).contains(urls.count),
             urls.allSatisfy({ url in
                 let host = url.host?.lowercased() ?? ""
                 return url.isFileURL && (host.isEmpty || host == "localhost")
             })
         else {
+            trace?.finish(.rejected)
             throw EditorError(message: "Select local photos or a folder.")
         }
         return try await withCheckedThrowingContinuation { continuation in
             imports.async {
                 continuation.resume(
                     with: Result {
-                        let data = try JSONEncoder().encode(urls.map(\.path))
-                        return try call(data, limit: Int(EXTENTS_IMPORT_LIMIT), as: [Photo].self) {
-                            extents_import($0, $1, recursive)
+                        try call(urls.map(\.path), limit: Int(EXTENTS_IMPORT_LIMIT), as: [Photo].self, trace: trace) {
+                            extents_timed_import($0, $1, recursive, $2)
                         }
                     })
             }
@@ -109,13 +130,19 @@ enum Engine {
     }
 
     static func send<T: Decodable & Sendable>(_ command: Command, _ type: T.Type) async throws -> T {
-        try Task.checkCancellation()
+        let trace = LocalDiagnostics.Call.begin(command.op)
+        do {
+            try Task.checkCancellation()
+        } catch {
+            trace?.finish(.cancelled)
+            throw error
+        }
         return try await withCheckedThrowingContinuation { continuation in
             let work: @Sendable () -> Void = {
                 continuation.resume(
                     with: Result {
-                        let data = try JSONEncoder().encode(command)
-                        return try call(data, limit: Int(EXTENTS_REQUEST_LIMIT), as: T.self, extents_request)
+                        try call(command, limit: Int(EXTENTS_REQUEST_LIMIT), as: T.self,
+                                 trace: trace, extents_timed_request)
                     })
             }
             switch command.op {

@@ -8,6 +8,7 @@ use std::{
     ffi::{c_char, c_void, CString},
     panic::catch_unwind,
     sync::OnceLock,
+    time::Instant,
 };
 use tokio::sync::Semaphore;
 
@@ -30,7 +31,51 @@ enum Reply<T> {
     Error(String),
 }
 
+// Keep these discriminants and the return layout in sync with macos/Extents.h.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Ok = 0,
+    Failed = 1,
+    Invalid = 2,
+    Io = 3,
+    Sidecar = 4,
+    Internal = 5,
+}
+
+impl Outcome {
+    // Classify by type only. Messages and source chains can contain paths.
+    fn failure(error: &anyhow::Error) -> Self {
+        if error.is::<crate::core::sidecar::SidecarError>() {
+            Self::Sidecar
+        } else if error.is::<serde_json::Error>() {
+            Self::Invalid
+        } else if error.is::<std::io::Error>() {
+            Self::Io
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+#[repr(C)]
+struct TimedReply {
+    reply: *mut c_char,
+    sequence: u64,
+    elapsed_ns: u64,
+    outcome: Outcome,
+}
+
 fn reply<T: Serialize>(op: impl FnOnce() -> Result<T> + std::panic::UnwindSafe) -> *mut c_char {
+    timed_reply(0, op).reply
+}
+
+fn timed_reply<T: Serialize>(
+    sequence: u64,
+    op: impl FnOnce() -> Result<T> + std::panic::UnwindSafe,
+) -> TimedReply {
+    // Zero is the ordinary path, including every frame and slider update.
+    let start = (sequence != 0).then(Instant::now);
     let result = catch_unwind(|| {
         #[cfg(target_os = "macos")]
         let op = || {
@@ -40,27 +85,43 @@ fn reply<T: Serialize>(op: impl FnOnce() -> Result<T> + std::panic::UnwindSafe) 
             );
             op()
         };
-        let response = match op() {
-            Ok(value) => Reply::Result(value),
-            Err(err) => Reply::Error(format!("{err:#}")),
+        let (response, outcome) = match op() {
+            Ok(value) => (Reply::Result(value), Outcome::Ok),
+            Err(err) => {
+                let code = if sequence == 0 {
+                    Outcome::Failed
+                } else {
+                    Outcome::failure(&err)
+                };
+                (Reply::Error(format!("{err:#}")), code)
+            }
         };
         // Serialize large imports directly, without an intermediate JSON value tree.
         let bytes = serde_json::to_vec(&response).ok()?;
-        CString::new(bytes).ok().map(CString::into_raw)
+        Some((CString::new(bytes).ok()?, outcome))
     });
-    match result {
-        Ok(Some(ptr)) => return ptr,
-        Ok(None) => (),
+    let (response, outcome) = match result {
+        Ok(pair) => pair,
         Err(payload) => {
             // A custom panic payload can itself panic on drop across the C boundary.
             if !payload.is::<String>() && !payload.is::<&str>() {
                 std::mem::forget(payload);
             }
+            None
         }
     }
-    c"{\"error\":\"Internal editor failure.\"}"
-        .to_owned()
-        .into_raw()
+    .unwrap_or_else(|| {
+        (
+            c"{\"error\":\"Internal editor failure.\"}".to_owned(),
+            Outcome::Internal,
+        )
+    });
+    TimedReply {
+        reply: response.into_raw(),
+        sequence,
+        elapsed_ns: start.map_or(0, |at| at.elapsed().as_nanos() as u64),
+        outcome,
+    }
 }
 
 // A 4 MiB array can hold over a million empty strings. Stop allocating at
@@ -141,7 +202,19 @@ unsafe extern "C" fn extents_start(layer: *mut c_void, width: u32, height: u32) 
 /// of length len for the duration of the call.
 #[no_mangle]
 unsafe extern "C" fn extents_request(bytes: *const u8, len: usize) -> *mut c_char {
-    reply(|| {
+    // SAFETY: identical input lifetime, with timing disabled.
+    unsafe { extents_timed_request(bytes, len, 0).reply }
+}
+
+/// # Safety
+/// Same input lifetime and reply ownership as extents_request.
+#[no_mangle]
+unsafe extern "C" fn extents_timed_request(
+    bytes: *const u8,
+    len: usize,
+    sequence: u64,
+) -> TimedReply {
+    timed_reply(sequence, || {
         // SAFETY: the host lends immutable Data.withUnsafeBytes only for this call.
         let command: Request = unsafe { parse(bytes, len, MESSAGE_LIMIT) }?;
         let state = editor()?;
@@ -164,7 +237,20 @@ unsafe extern "C" fn extents_request(bytes: *const u8, len: usize) -> *mut c_cha
 /// Same buffer lifetime as extents_request. Called only for local user selections.
 #[no_mangle]
 unsafe extern "C" fn extents_import(bytes: *const u8, len: usize, recursive: bool) -> *mut c_char {
-    reply(|| {
+    // SAFETY: identical input lifetime, with timing disabled.
+    unsafe { extents_timed_import(bytes, len, recursive, 0).reply }
+}
+
+/// # Safety
+/// Same input lifetime and reply ownership as extents_import.
+#[no_mangle]
+unsafe extern "C" fn extents_timed_import(
+    bytes: *const u8,
+    len: usize,
+    recursive: bool,
+    sequence: u64,
+) -> TimedReply {
+    timed_reply(sequence, || {
         let _importing = IMPORTING
             .try_acquire()
             .context("Another import is running.")?;
@@ -219,6 +305,64 @@ mod tests {
             );
             assert_eq!(consume(reply(|| Ok(true))), json!({"result":true}));
         }
+    }
+
+    #[test]
+    fn timing_carries_only_scalar_codes_alongside_an_unchanged_reply() {
+        let plain = timed_reply(0, || Ok(true));
+        assert_eq!((plain.sequence, plain.elapsed_ns), (0, 0));
+        let measured = timed_reply(42, || Ok(true));
+        assert_eq!(measured.sequence, 42);
+        assert_eq!(measured.outcome, Outcome::Ok);
+        // SAFETY: each pointer is a fresh, owned reply released exactly once.
+        unsafe {
+            assert_eq!(consume(plain.reply), consume(measured.reply));
+        }
+
+        let invalid = br#"{"op":"preview","path":"private-canary.png"}"#;
+        // SAFETY: the immutable fixture outlives both synchronous calls.
+        unsafe {
+            let first = extents_request(invalid.as_ptr(), invalid.len());
+            let next = extents_timed_request(invalid.as_ptr(), invalid.len(), 43);
+            assert_eq!(next.sequence, 43);
+            assert_eq!(next.outcome, Outcome::Invalid);
+            assert_eq!(consume(first), consume(next.reply));
+        }
+    }
+
+    #[test]
+    fn timing_classifies_typed_failures_and_panics_without_formatting_them_as_codes() {
+        use crate::core::sidecar::SidecarError;
+        let failures = [
+            (
+                anyhow::anyhow!("synthetic-sensitive-message"),
+                Outcome::Failed,
+            ),
+            (
+                anyhow::Error::new(std::io::Error::other("private")).context("private"),
+                Outcome::Io,
+            ),
+            (
+                anyhow::Error::new(SidecarError::WriteFailed {
+                    path: "synthetic-private.exts".into(),
+                    source: std::io::Error::other("private"),
+                }),
+                Outcome::Sidecar,
+            ),
+        ];
+        for (error, expected) in failures {
+            let measured = timed_reply::<()>(7, || Err(error));
+            assert_eq!(measured.outcome, expected);
+            // SAFETY: consume the sole owned reply.
+            assert!(unsafe { consume(measured.reply) }["error"].is_string());
+        }
+        let caught = timed_reply::<()>(9, || panic!("synthetic failure"));
+        assert_eq!(caught.outcome, Outcome::Internal);
+        // SAFETY: the fallback also produces a fresh reply.
+        assert_eq!(
+            unsafe { consume(caught.reply) }["error"],
+            "Internal editor failure."
+        );
     }
 
     #[test]

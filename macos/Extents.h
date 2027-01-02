@@ -16,3 +16,22 @@ char * _Nullable extents_start(void * _Nonnull layer, uint32_t width, uint32_t h
 char * _Nullable extents_request(const uint8_t * _Nonnull bytes, size_t len);
 char * _Nullable extents_import(const uint8_t * _Nonnull bytes, size_t len, bool recursive);
 void extents_release(char * _Nonnull reply);
+
+// Same borrowing and single-release rules as above. Only the ordinary reply
+// contains application data. Diagnostics consume the three scalar fields.
+// sequence is a per-process call number, never a photo ID or edit token.
+typedef struct {
+    char * _Nullable reply;
+    uint64_t sequence;
+    uint64_t elapsed_ns;
+    uint8_t outcome;
+} ExtentsTimedReply;
+
+#define EXTENTS_OK 0
+#define EXTENTS_FAILED 1
+#define EXTENTS_INVALID 2
+#define EXTENTS_IO 3
+#define EXTENTS_SIDECAR 4
+#define EXTENTS_INTERNAL 5
+ExtentsTimedReply extents_timed_request(const uint8_t * _Nonnull bytes, size_t len, uint64_t sequence);
+ExtentsTimedReply extents_timed_import(const uint8_t * _Nonnull bytes, size_t len, bool recursive, uint64_t sequence);

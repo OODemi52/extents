@@ -20,10 +20,13 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
         Task {
             do {
                 try await checkWindow()
-                print("PASS AppKit window, editing and quit")
                 exit(0)
             } catch {
-                print("FAIL \(error.localizedDescription)")
+                if CommandLine.arguments.last == "--diagnostics" {
+                    print("FAIL synthetic diagnostics probe")
+                } else {
+                    print("FAIL \(error.localizedDescription)")
+                }
                 exit(1)
             }
         }
@@ -34,20 +37,20 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
         return .terminateCancel
     }
 
-    private func require(_ ok: Bool, _ message: String) throws {
+    func require(_ ok: Bool, _ message: String) throws {
         if !ok { throw EditorError(message: message) }
     }
 
-    private func wait(for name: String, until ready: () -> Bool) async throws {
+    func wait(for name: String, interval: Duration = .milliseconds(20), until ready: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(16)
         while ContinuousClock.now < deadline {
             if ready() { return }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: interval)
         }
         throw EditorError(message: "Timed out waiting for \(name).")
     }
 
-    private func fixture(_ url: URL, seed: UInt8) throws -> Data {
+    func fixture(_ url: URL, seed: UInt8) throws -> Data {
         guard let image = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 420, bitsPerSample: 8,
             samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -98,10 +101,15 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
 
     private func checkWindow() async throws {
         let args = CommandLine.arguments
-        try require(args.count == 2 && args[1] == getenv("HOME").map { String(cString: $0) },
+        let probe = args.count == 3 && args[2] == "--diagnostics"
+        try require((args.count == 2 || probe) && args[1] == getenv("HOME").map { String(cString: $0) },
                     "Run with bash macos/check.sh --window in temporary storage.")
         let home = URL(fileURLWithPath: args[1], isDirectory: true).resolvingSymlinksInPath()
         try require(home.lastPathComponent.hasPrefix("extents-window."), "Expected a test home.")
+        if probe {
+            try await checkDiagnostics(home: home)
+            return
+        }
         let a = home.appendingPathComponent("Alpha.png")
         let b = home.appendingPathComponent("Beta.png")
         let originalA = try fixture(a, seed: 64)
@@ -226,6 +234,7 @@ final class WindowChecks: NSObject, NSApplicationDelegate {
         print("PASS Keep Editing preserves the draft and Discard and Reopen restores navigation")
         print("PASS search keeps focus while the matching photo changes")
         try await checkCheckpoint(editor, home: home)
+        print("PASS AppKit window, editing and quit")
     }
 
     private func checkCheckpoint(_ editor: Application, home: URL) async throws {
