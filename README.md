@@ -81,6 +81,8 @@ npm run tauri dev
 
 ## Contribution
 
+See the [Extents principles](docs/principles.md) for how we design, implement and review changes to the editor.
+
 Extents is not currently accepting external code contributions while its core architecture is changing substantially. Bug reports, reproducible processing issues, and focused feature discussions are welcome through GitHub Issues.
 
 Unsolicited pull requests may be closed without review. This policy will be revisited once the application architecture and contribution process are stable enough to support external changes responsibly.
