@@ -14,6 +14,9 @@ rust-version = "1.89"
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-quartz-core",
     "dep:tauri-build",
     "dep:tauri",
     "dep:tauri-plugin-log",
@@ -23,7 +26,7 @@ desktop = [
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-single-instance",
 ]
-appkit = []
+appkit = ["dep:objc2"]
 
 [[bin]]
 name = "Extents"
@@ -77,11 +80,11 @@ tauri-plugin-window-state = { version = "2.4.1", optional = true }
 half = { version = "2.4.1", features = ["bytemuck"] }
 
 
-# Order the native background material behind the Metal photo on macOS.
+# Both Mac hosts check the main thread. Only Tauri installs the material view.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSResponder", "NSView", "NSVisualEffectView", "objc2-quartz-core"] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation"] }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSGraphics", "NSResponder", "NSView", "NSVisualEffectView", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", optional = true, default-features = false, features = ["CALayer", "objc2-core-foundation"] }
 
 [dev-dependencies]
 moxcms = "0.7.11"

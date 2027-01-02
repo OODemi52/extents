@@ -1,11 +1,10 @@
+#[cfg(any(feature = "desktop", feature = "appkit"))]
 use super::WindowTarget;
-use anyhow::{anyhow, Context, Result};
+#[cfg(any(feature = "desktop", feature = "appkit"))]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
 
-/// Shared GPU objects used by rendering and future image-processing passes.
-///
-/// This context is independent from any window surface so future
-/// compute-based image development can use the same device and queue without
-/// depending on presentation state.
+/// Shared GPU objects for offscreen development and both window hosts.
 pub struct GpuContext {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -48,11 +47,13 @@ impl GpuContext {
 ///
 /// This context owns only the swapchain-facing surface and its configuration.
 /// General GPU work should use `GpuContext` instead.
+#[cfg(any(feature = "desktop", feature = "appkit"))]
 pub struct SurfaceContext {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
 }
 
+#[cfg(any(feature = "desktop", feature = "appkit"))]
 impl SurfaceContext {
     /// Creates and configures the window surface used for presentation.
     pub fn new(window: WindowTarget, gpu: &GpuContext) -> Result<Self> {
