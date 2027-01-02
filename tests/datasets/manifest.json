@@ -1,0 +1,30 @@
+{
+  "$schema": "./manifest.schema.json",
+  "schemaVersion": 1,
+  "corpusVersion": 1,
+  "fixtures": {
+    "tiff-rgb16": {
+      "provenance": {
+        "kind": "generated",
+        "generator": "rgb16.mjs",
+        "license": "MIT"
+      },
+      "format": "TIFF",
+      "layout": "RGB16",
+      "orientation": 1,
+      "icc": null,
+      "byteLength": 307396,
+      "sha256": "0250233326cdf2babd351058a5d28603eb54e3550e577219e7176016fad195df",
+      "expected": {
+        "discovery": ["tif", "tiff"],
+        "thumbnail": [300, 150],
+        "preview": [320, 160],
+        "decode": [320, 160],
+        "rgb48leSha256": "b6026164fa41f29d85e6a13b3a67b19037188282accf74ea787a569cb3b20933",
+        "processVersion": 1,
+        "development": [320, 160],
+        "histogramPixels": 51200
+      }
+    }
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Extents generated image corpus v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "schemaVersion", "corpusVersion", "fixtures"],
+  "properties": {
+    "$schema": { "enum": ["./manifest.schema.json"] },
+    "schemaVersion": { "enum": [1] },
+    "corpusVersion": { "$ref": "#/definitions/positiveInteger" },
+    "fixtures": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9-]*$": { "$ref": "#/definitions/fixture" }
+      }
+    }
+  },
+  "definitions": {
+    "positiveInteger": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "dimensions": {
+      "description": "Width and height in pixels",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/definitions/positiveInteger" }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provenance",
+        "format",
+        "layout",
+        "orientation",
+        "icc",
+        "byteLength",
+        "sha256",
+        "expected"
+      ],
+      "properties": {
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "generator", "license"],
+          "properties": {
+            "kind": { "enum": ["generated"] },
+            "generator": { "type": "string", "pattern": "^[a-z0-9-]+\\.mjs$" },
+            "license": { "enum": ["MIT"] }
+          }
+        },
+        "format": { "type": "string", "minLength": 1 },
+        "layout": { "type": "string", "minLength": 1 },
+        "orientation": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "icc": { "type": ["string", "null"], "minLength": 1 },
+        "byteLength": { "$ref": "#/definitions/positiveInteger" },
+        "sha256": { "$ref": "#/definitions/sha256" },
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "discovery",
+            "thumbnail",
+            "preview",
+            "decode",
+            "processVersion",
+            "development",
+            "histogramPixels"
+          ],
+          "properties": {
+            "discovery": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9]+$" }
+            },
+            "thumbnail": { "$ref": "#/definitions/dimensions" },
+            "preview": { "$ref": "#/definitions/dimensions" },
+            "decode": { "$ref": "#/definitions/dimensions" },
+            "rgb48leSha256": { "$ref": "#/definitions/sha256" },
+            "processVersion": { "enum": [1] },
+            "development": { "$ref": "#/definitions/dimensions" },
+            "histogramPixels": { "$ref": "#/definitions/positiveInteger" }
+          }
+        }
+      }
+    }
+  }
+}
