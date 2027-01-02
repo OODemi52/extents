@@ -1,9 +1,9 @@
-use super::context::GpuContext;
 use super::display_resources::DisplayResources;
-use super::output::{read_output_image, RenderSettings};
-use super::texture::{ImageTexture, DISPLAY_TEXTURE_FORMAT};
 use super::viewer::Viewer;
 use super::FrameOpening;
+use crate::renderer::output::{read_output_image, RenderSettings};
+use crate::renderer::texture::{ImageTexture, DISPLAY_TEXTURE_FORMAT};
+use crate::renderer::GpuContext;
 
 #[test]
 #[ignore = "requires a working GPU adapter"]

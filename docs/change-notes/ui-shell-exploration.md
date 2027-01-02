@@ -17,7 +17,7 @@ The [viewport hook](../../src/features/interaction-viewport/hooks/use-viewport-s
 
 Resize events for the current source keep one in-flight request and the latest pending size. At dispatch the hook reads the **current** transform, so a Fit action can supersede manual zoom while a resize waits. Restoring a retained photo waits for the first post-layout size. This prevents Grid's transient panel widths from becoming a new zoom anchor.
 
-The [native manager](../../src-tauri/src/renderer/manager.rs) owns suspension and resumption. The photo and the webview still have different presentation schedules. The solution reduces stale work and incorrect framing. It cannot promise synchronized frames during arbitrary compositor stalls.
+The [native manager](../../src-tauri/src/renderer/presentation/manager.rs) owns suspension and resumption. The photo and the webview still have different presentation schedules. The solution reduces stale work and incorrect framing. It cannot promise synchronized frames during arbitrary compositor stalls.
 
 ## Browsing and focus
 

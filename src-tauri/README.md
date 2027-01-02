@@ -17,7 +17,9 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features -
 
 `extents-cli render` and `worker` use [OffscreenImage](src/renderer/offscreen.rs), which creates a GPU device and queue without a surface. The decoder, processing graph, readback, recipe validation and [sidecar writer](src/core/sidecar/storage.rs) stay shared. Rendering still needs a compatible adapter. On Mac, wgpu still uses Metal and the `objc` crate. Saving a recipe does not initialize the GPU.
 
-The [renderer](src/renderer/mod.rs) only builds the viewer, surface and active renderer manager with a host. Live checkpoint capture depends on that manager. The [checkpoint database](src/core/db/checkpoints.rs) remains available without it. The Tauri webview's Mac background material uses the direct Rust bindings to AppKit and QuartzCore.
+Both window hosts use [presentation](src/renderer/presentation/mod.rs) for the active photo, window surface, viewer and frame scheduling. Presentation and offscreen rendering both depend on the shared GPU context and processing graph. Keep those shared modules independent of presentation so they can run headless.
+
+Add window-only modules inside `presentation`. The [renderer root](src/renderer/mod.rs) gates that module and re-exports its public types at their existing paths, including `renderer::RendererManager`. Live checkpoint capture depends on that manager. The [checkpoint database](src/core/db/checkpoints.rs) remains available without it. The Tauri webview's Mac background material uses the direct Rust bindings to AppKit and QuartzCore.
 
 ## Before retiring Tauri
 

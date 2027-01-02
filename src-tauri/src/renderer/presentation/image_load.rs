@@ -1,9 +1,8 @@
 use std::time::Instant;
 
 use crate::background;
-
-use super::input::{build_input_from_path, Input};
 use crate::core::sidecar::{load_sidecar, Sidecar};
+use crate::renderer::input::{build_input_from_path, Input};
 
 /// Warnings for the full source belong to the matching load receipt only.
 #[derive(serde::Serialize)]

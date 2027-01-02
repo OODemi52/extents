@@ -2,14 +2,11 @@
 mod display_scope;
 #[path = "gamut_scope.rs"]
 mod gamut_scope;
-#[path = "scope_readback.rs"]
-mod scope_readback;
 #[path = "white_balance_picker.rs"]
 mod white_balance_picker;
 
 use display_scope::{DisplayScopePipelines, DisplayScopeReducer};
 use gamut_scope::GamutSampler;
-pub(in crate::renderer) use scope_readback::PendingScope;
 
 use super::super::inspection::{capture_output_png, TextureInspection, TextureResourceInspection};
 use super::super::output::{read_output_image, RenderSettings};
@@ -19,6 +16,7 @@ use super::parameters::{
     DevelopmentParametersBuffer, OutputTransformParameters, OutputTransformParametersBuffer,
 };
 use super::stages::{AdjustmentStage, DevelopmentStage, OutputTransformStage, TonalGuidance};
+use super::PendingScope;
 use crate::core::editing::{EditRecipe, ProcessVersion};
 use crate::renderer::input::{DevelopmentSource, Input, OutputTransformSettings};
 use crate::renderer::inspection::DisplayScopeKind;
